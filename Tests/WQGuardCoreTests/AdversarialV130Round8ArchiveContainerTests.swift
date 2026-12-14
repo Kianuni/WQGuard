@@ -2,7 +2,7 @@
 //  AdversarialV130Round8ArchiveContainerTests.swift
 //  WQGuardCoreTests
 //
-//  Deep Security Audit Suite (Round 8): ZIP Data Descriptors, Archive/Bundle Symlinks, .xpc & Versioned Frameworks,
+//  Deep Security Audit Suite: ZIP Data Descriptors, Archive/Bundle Symlinks, .xpc & Versioned Frameworks,
 //  ChannelClassifier Profile Consistency, Standalone Binary Parity, and Zero-Dereference Multi-Hop Container Inspection.
 //
 

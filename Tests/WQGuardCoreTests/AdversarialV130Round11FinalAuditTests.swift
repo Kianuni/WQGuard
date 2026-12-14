@@ -2,7 +2,7 @@
 //  AdversarialV130Round11FinalAuditTests.swift
 //  WQGuardCoreTests
 //
-//  Final Deep Security Audit Regression Suite (Round 11):
+//  Comprehensive Security Audit Regression Suite:
 //  1. CSBlobParser full cryptographic chain binding: CMS SignerInfo (messageDigest, CDHashes, SecKeyVerifySignature),
 //     CodeDirectory Page-0 & code slots, SuperBlob Special Slots (-1 Info.plist, -5 XML, -7 DER), mixed FAT slices,
 //     and whole-binary + swapped Info.plist transplant defense

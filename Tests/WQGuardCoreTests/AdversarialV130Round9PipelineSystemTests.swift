@@ -2,7 +2,7 @@
 //  AdversarialV130Round9PipelineSystemTests.swift
 //  WQGuardCoreTests
 //
-//  Deep Security Audit Suite (Round 9): Multi-Engine Correlation, Registry Heterogeneous Entitlements & Wildcard Keychain,
+//  Deep Security Audit Suite: Multi-Engine Correlation, Registry Heterogeneous Entitlements & Wildcard Keychain,
 //  Whitelist Fail-Closed Invariants, CLI State & Firmware Report Sanitization, Unicode Tag/Bidi Neutralization,
 //  Homoglyph Brand Impersonation, and Real JavaScriptCore Brotli Shield Verification.
 //

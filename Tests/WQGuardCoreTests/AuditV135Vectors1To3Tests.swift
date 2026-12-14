@@ -1285,7 +1285,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         XCTAssertTrue(trimmedGating.shouldProceedToDeepScan)
     }
 
-    // MARK: - 6. M2 Iteration 2 Regression Tests (4 Challenger Findings)
+    // MARK: - 6. Boundary & Parser Hardening Regressions
 
     func test_m2r2_challengerFinding1_nonStagedAndNonSSVPathsRejected_andR4Preserved() throws {
         let scanner = InstalledAppRegistryScanner.shared
@@ -1695,7 +1695,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         )
     }
 
-    // MARK: - 7. M2 Iteration 3 Regression Tests (3 Reviewer 2 Findings)
+    // MARK: - 7. Boundary & Parser Hardening Regressions
 
     func test_m2r3_finding1_combiningMarksAndNonIdentifiersInAppGroupsFailClosed() throws {
         // 1. Decomposed combining marks, precomposed accented Latin vowels, enclosing marks, and control scalars must fail closed (`true`)
@@ -2006,7 +2006,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         XCTAssertTrue(scanner.evaluateRecords([cleanDoubleSlash], includeAppStoreApps: true).isEmpty)
     }
 
-    // MARK: - 6. M2 Iteration 4 Remediation Regression Tests (Findings 1–4)
+    // MARK: - 6. Boundary & Parser Hardening Regressions
 
     func test_m2r4_finding1_devicectlOwnTeamKeychainWildcardsPreservedAndBadWildcardsFlagged() throws {
         let scanner = InstalledAppRegistryScanner.shared
@@ -2386,7 +2386,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         XCTAssertFalse(finding.evidence.escapingSymlinks.isEmpty)
     }
 
-    // MARK: - 7. M2 Iteration 5 Remediation Regression Tests (R1.2 Percent-Encoded Traversal & Low Note 1)
+    // MARK: - 7. Boundary & Parser Hardening Regressions
 
     func test_m2r5_percentEncodedPathTraversalBlockedAndBenignControlsPreserved() throws {
         let scanner = InstalledAppRegistryScanner.shared
@@ -2549,7 +2549,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         }
     }
 
-    // MARK: - 8. M2 Iteration 6 Remediation Regression Tests (R1.2 NUL/Control Chars, Non-Convergence, Un-Slashed /jb, Non-Local file://, AdHoc)
+    // MARK: - 8. Boundary & Parser Hardening Regressions(R1.2 NUL/Control Chars, Non-Convergence, Un-Slashed /jb, Non-Local file://, AdHoc)
 
     func test_m2r6_nulAndControlCharTraversalAndUnSlashedJailbreakSuffixesBlocked() throws {
         let scanner = InstalledAppRegistryScanner.shared
@@ -2882,7 +2882,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
         }
     }
 
-    // MARK: - 9. M2 Iteration 7 Remediation Regression Tests (R1.2 devicectl Leading Control/Space & Non-file:// URL + Relative SSV Path)
+    // MARK: - 9. Boundary & Parser Hardening Regressions(R1.2 devicectl Leading Control/Space & Non-file:// URL + Relative SSV Path)
 
     func test_m2r7_devicectlLeadingControlSpaceAndNonFileURLBlocked_andRelativePathRejected() throws {
         let scanner = InstalledAppRegistryScanner.shared
@@ -2892,7 +2892,7 @@ final class AuditV135Vectors1To3Tests: XCTestCase {
             "com.apple.private.tcc.allow": ["kTCCServiceSystemPolicyAllFiles"]
         ]
 
-        // 1. All Challenger 1 [BYPASS-CHECK] & Reviewer 1 Finding 2 vectors (leading control/space, non-file://, raw path, whitespace-only, bare file://)
+        // 1. Malformed URI & control-character vectors (leading control/space, non-file://, raw path, whitespace-only, bare file://)
         let blockedURLPayloads: [(label: String, url: String)] = [
             ("leading-nul-traversal", "\0file:///Applications/%2e%2e/evil/Preferences.app"),
             ("leading-tab-traversal", "\tfile:///Applications/%2e%2e/evil/Preferences.app"),

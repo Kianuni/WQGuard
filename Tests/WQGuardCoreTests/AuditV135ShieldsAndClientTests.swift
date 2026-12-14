@@ -8,7 +8,7 @@
 //  - Quantumult X oneTapInstallURL encoding and multi-header Accept-Encoding regex rewrite
 //  - JavaScriptCore resilience for brotli-guard.js and Stash inline JS (undeclared $response,
 //    Object.create(null), throwing toString(), prototype pollution)
-//  - v1.3.6 / Build 27 version sync & preserved "1.0.0" domain constants
+//  - v1.3.7 / Build 28 version sync & preserved "1.0.0" domain constants
 //  - WhitelistEngine, LockdownPairingFile, and IPAPackageScanner UTF-8 filename boundary checks
 //
 
@@ -87,7 +87,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         let fakeSurge = """
         #!name=WQGuard Fake
         #!desc=Includes \(exclusions) in desc only
-        #!version=1.3.6
+        #!version=1.3.7
         #!category=Security
         [Header Rewrite]
         ^https?:// header-replace Accept-Encoding "gzip, deflate"
@@ -143,7 +143,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertEqual(loonRes.missingExclusions.count, 16)
 
         let fakeStash = """
-        #!version=1.3.6
+        #!version=1.3.7
         name: "Fake Stash"
         desc: "\(exclusions)"
         http:
@@ -400,7 +400,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         }
     }
 
-    // MARK: - 6. Version 1.3.6 / Build 27 Sync, Byte-Equality & Preserved Constants
+    // MARK: - 6. Version 1.3.7 / Build 28 Sync, Byte-Equality & Preserved Constants
 
     func testVersionSyncAcrossAllShieldsAndPreservedDomainConstants() throws {
         let physicalMap: [(ProxyShieldPlatform, String)] = [
@@ -414,7 +414,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         for (platform, relPath) in physicalMap {
             let generated = SurgeBrotliShieldHelper.shared.generateShieldContent(for: platform)
             let physical = try String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)
-            XCTAssertTrue(generated.contains("#!version=1.3.6"), "\(platform.shortTitleEn) generated must contain #!version=1.3.6")
+            XCTAssertTrue(generated.contains("#!version=1.3.7"), "\(platform.shortTitleEn) generated must contain #!version=1.3.7")
             XCTAssertEqual(
                 physical.trimmingCharacters(in: .whitespacesAndNewlines),
                 generated.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -427,11 +427,11 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         let shieldsSurge = try Data(contentsOf: repoRoot.appendingPathComponent("Shields/Surge/WQGuard-Brotli-Shield.sgmodule"))
         XCTAssertEqual(legacySurge, shieldsSurge, "Surge/ and Shields/Surge/ must be byte-identical")
 
-        // Verify Info.plist carries 1.3.6 / Build 27
+        // Verify Info.plist carries 1.3.7 / Build 28
         let plistData = try Data(contentsOf: repoRoot.appendingPathComponent("WQGuard/Resources/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
-        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.3.6")
-        XCTAssertEqual(plist["CFBundleVersion"] as? String, "27")
+        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.3.7")
+        XCTAssertEqual(plist["CFBundleVersion"] as? String, "28")
 
         // Preserved domain constants
         XCTAssertEqual(WQGuardCLIMetadata.version, "1.0.0")
@@ -444,7 +444,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         let highRiskHostFinding = ScanFinding(
             bundleId: "com.wqguard.app",
             displayName: "WQGuard",
-            version: "1.3.6",
+            version: "1.3.7",
             teamId: "TEAM123456",
             executablePath: "/var/containers/Bundle/Application/1234/WQGuard.app/WQGuard",
             bundlePath: "/var/containers/Bundle/Application/1234/WQGuard.app",
@@ -471,7 +471,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         let escapingFinding = ScanFinding(
             bundleId: "com.wqguard.app",
             displayName: "WQGuard",
-            version: "1.3.6",
+            version: "1.3.7",
             teamId: "TEAM123456",
             executablePath: "/tmp/WQGuard",
             bundlePath: "/tmp/WQGuard.app",
@@ -535,7 +535,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertEqual(try InstalledAppRegistryScanner.shared.parseSnapshotData(snap2).count, 2)
     }
 
-    // MARK: - 8. Iteration 2 Challenger 1 Regressions (Accept-Encoding Smuggling, JS RegExp Literals, 4-Space YAML Sibling)
+    // MARK: - 8. Security Hardening Regressions (Accept-Encoding Smuggling, JS RegExp Literals, 4-Space YAML Sibling)
 
     func testAcceptEncodingBrotliSmugglingRejectedAcrossPlatforms() {
         // Shadowrocket & Loon: gzip,deflate,br and "gzip, deflate, br" must be rejected
@@ -604,7 +604,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
             .map { "        - \"\($0)\"" }
             .joined(separator: "\n")
         let fourSpaceTampered = """
-        #!version=1.3.6
+        #!version=1.3.7
         name: "Stash 4-Space Sibling Probe"
         desc: "Test"
         http:
@@ -630,7 +630,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertFalse(res.hasScriptGuard)
     }
 
-    // MARK: - 9. Iteration 3 Regressions (Control-Header RegExp, ASI Division, Template Interpolation, Header-Target Anchoring)
+    // MARK: - 9. Security Hardening Regressions (Control-Header RegExp, ASI Division, Template Interpolation, Header-Target Anchoring)
 
     func testStashJSControlHeaderRegExpASIDivisionAndTemplateInterpolation() {
         let validStash = SurgeBrotliShieldHelper.shared.generateShieldContent(for: .stash)
@@ -800,7 +800,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertFalse(SurgeBrotliShieldHelper.shared.validateShield(content: invalidUnquotedTrailingStash, for: .stash).isCompliant)
     }
 
-    // MARK: - 10. Iteration 4 Regressions (A1-A5 JS Lexer, Q1-Q2 QX Regex/Capture, S1-S2 Stash Regex/Cross-Entry)
+    // MARK: - 10. Security Hardening Regressions (A1-A5 JS Lexer, Q1-Q2 QX Regex/Capture, S1-S2 Stash Regex/Cross-Entry)
 
     func testStashJSForAwaitMemberKeywordPostfixUpdateBraceExprAndUnicodeNewlines() {
         let validStash = SurgeBrotliShieldHelper.shared.generateShieldContent(for: .stash)
@@ -973,7 +973,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertFalse(spoofedRes.hasScriptGuard)
     }
 
-    // MARK: - 11. Iteration 5 Regressions (Class Extends Heritage, Labeled/Switch Blocks, ASI Debugger/Break, Overfit Regexes, Nested MITM & Quoted YAML Keys)
+    // MARK: - 11. Security Hardening Regressions (Class Extends Heritage, Labeled/Switch Blocks, ASI Debugger/Break, Overfit Regexes, Nested MITM & Quoted YAML Keys)
 
     func testStashJSClassExtendsLabeledSwitchBlocksAndDebuggerBreakASI() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -1142,7 +1142,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
             .map { "      - \"\($0)\"" }
             .joined(separator: "\n")
         let nestedMITMStash = """
-        #!version=1.3.6
+        #!version=1.3.7
         name: "Nested MITM Probe"
         desc: "Test"
         http:
@@ -1178,7 +1178,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertTrue(quotedRes.hasScriptGuard)
     }
 
-    // MARK: - 12. Iteration 6 Regressions (Paren/IIFE Statement Containers, Multiline Block Comment ASI, Class Field `class`, `script-providers:` Nesting & Extended Accept-Encoding Samples)
+    // MARK: - 12. Security Hardening Regressions (Paren/IIFE Statement Containers, Multiline Block Comment ASI, Class Field `class`, `script-providers:` Nesting & Extended Accept-Encoding Samples)
 
     func testStashJSParenWrappedStatementContainersAndClassStaticBlocks() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -1368,7 +1368,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
             .map { "      - \"\($0)\"" }
             .joined(separator: "\n")
         let decoySeqHttpYAML = """
-        #!version=1.3.6
+        #!version=1.3.7
         name: "Decoy HTTP Sequence"
         desc: "Test"
         http:
@@ -1508,7 +1508,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         }
     }
 
-    // MARK: - 13. Iteration 7 Regressions (Object-Literal Class Heritage, Sloppy Function Named await/yield/of & Stash YAML Indentation/Duplicate-Key Hardening)
+    // MARK: - 13. Security Hardening Regressions (Object-Literal Class Heritage, Sloppy Function Named await/yield/of & Stash YAML Indentation/Duplicate-Key Hardening)
 
     func testStashJSObjectLiteralClassHeritageAndSloppyAwaitYieldOfFunctions() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -1634,7 +1634,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
 
         // 3. http.mitm nested mapping (bogus:\n      - ...) must be rejected
         let nestedMapMITM = """
-        #!version=1.3.6
+        #!version=1.3.7
         name: "Nested MITM Map"
         desc: "Test"
         http:
@@ -1746,7 +1746,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         XCTAssertTrue(dupPayloadValidRes.hasScriptGuard)
     }
 
-    // MARK: - 14. Iteration 8 Regressions (Division Regex, Arrow ExpressionBody, Async/new.target Heritage, Header-Rewrite/Script YAML & Payload Key Masking)
+    // MARK: - 14. Security Hardening Regressions (Division Regex, Arrow ExpressionBody, Async/new.target Heritage, Header-Rewrite/Script YAML & Payload Key Masking)
 
     func testStashJSDivisionRegexArrowExpressionBodyAndAsyncAwaitHeritage() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -1944,7 +1944,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         }
     }
 
-    // MARK: - 15. Iteration 9 Regressions (Contextual of/await/yield, Async Private/Numeric/String/Class Methods, Surge/SR type=http-response, Strict Stash YAML & Obfuscated Keys)
+    // MARK: - 15. Security Hardening Regressions (Contextual of/await/yield, Async Private/Numeric/String/Class Methods, Surge/SR type=http-response, Strict Stash YAML & Obfuscated Keys)
 
     func testStashJSContextualOfAwaitYieldAndAsyncPrivateNumericStringClassMethods() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -2150,7 +2150,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         }
     }
 
-    // MARK: - 16. Iteration 10 Regressions (Template-Interpolation Folding, Class Field ASI Generator, Strict Stash Nested meta: & Block Scalar Header)
+    // MARK: - 16. Security Hardening Regressions (Template-Interpolation Folding, Class Field ASI Generator, Strict Stash Nested meta: & Block Scalar Header)
 
     func testGate9TemplateKeyFoldingClassFieldASIGeneratorAndStrictYAML() throws {
         let headerPart = try stashHeaderBeforePayload()
@@ -2374,7 +2374,7 @@ final class AuditV135ShieldsAndClientTests: XCTestCase {
         }
     }
 
-    // MARK: - 17. Iteration 11 Regressions (Explicit YAML Block Scalar Indentation |1-|9 and Blank-Line Semantics)
+    // MARK: - 17. Security Hardening Regressions (Explicit YAML Block Scalar Indentation |1-|9 and Blank-Line Semantics)
 
     func testGate10ExplicitBlockScalarIndentAndBlankLineYAML() throws {
         let validStash = SurgeBrotliShieldHelper.shared.generateShieldContent(for: .stash)

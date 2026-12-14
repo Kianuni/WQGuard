@@ -2,7 +2,7 @@
 //  AdversarialV130Round10DeepAuditTests.swift
 //  WQGuardCoreTests
 //
-//  Deep Security Audit Regression Suite (Round 10):
+//  Deep Security Audit Regression Suite:
 //  1. ChannelClassifier & CSBlobParser O(N) comment/CDATA XML scanner + malformed/symlinked mobileprovision fail-closed
 //  2. MachOParser LC_DYLD_INFO_ONLY lazy_bind random-access opcode poisoning & desync resynchronization
 //  3. MachOParser objcMethodNames & MachOScanner partial LC_ENCRYPTION_INFO_64 overlap inspection

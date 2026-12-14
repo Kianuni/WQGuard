@@ -1842,7 +1842,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertEqual(scan.sampleSites.first?.fileOffset, caveOffset)
     }
 
-    // MARK: 6. Iteration 2 Remediation Regression Tests
+    // MARK: 6. Security Hardening Regressions
 
     func test_machoParser_forgedFairPlay_unsignedAndSlot5OnlyPlaintextCryptid1_detected() throws {
         let plistData = try PropertyListSerialization.data(
@@ -2417,7 +2417,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertEqual(unsealedIPAFinding.installChannel, .developerSideloaded)
     }
 
-    // MARK: 7. Iteration 3 Remediation Regression Tests
+    // MARK: 7. Security Hardening Regressions
 
     func test_machoParser_forgedFairPlay_V1e_singlePageMixedCSPRNG_and_2MBOddPagePlaintext_detected() throws {
         // 1. V1e-i: Single 4096-byte FairPlay range mixing small plaintext sections (__text, __objc_methname, __info_plist)
@@ -2833,7 +2833,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertEqual(noPlistFinding.installChannel, .developerSideloaded)
     }
 
-    // MARK: 8. Iteration 4 Remediation Regression Tests
+    // MARK: 8. Security Hardening Regressions
 
     func test_codeResources_contentsAndVersionsALayouts_unsealedEvilCaught_and_35NonMachOFiles_and_versionsCurrentSymlinkCleanPass() throws {
         let state = try M1TestCMSFixtures.sharedState()
@@ -3315,7 +3315,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertEqual(try MachOParser.parse(data: bin6d3).embeddedInfoPlist?["CFBundleIdentifier"] as? String, "io.metamask.ws65")
     }
 
-    // MARK: 9. Iteration 5 Remediation Regression Tests
+    // MARK: 9. Security Hardening Regressions
 
     func test_codeResources_versionedFramework_resourcesSymlinkAliasing_andNegativeControls() throws {
         let state = try M1TestCMSFixtures.sharedState()
@@ -3814,7 +3814,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertTrue(parsed3b.objcMethodNames.contains("systemPhotoLibrary"), "C3b: 32,768 gap matches must not starve tail selector")
     }
 
-    // MARK: 10. Iteration 6 Remediation Regression Tests
+    // MARK: 10. Security Hardening Regressions
 
     func test_appex_symlinkedFramework_R5_6a_clean_and_R5_6c_collision_caught() throws {
         let state = try M1TestCMSFixtures.sharedState()
@@ -4339,7 +4339,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         )
     }
 
-    // MARK: 11. Iteration 7 Remediation Regression Tests (C7, C9, C1..C4, PROBE_1A..1D, CSPRNG 500, R6_2b)
+    // MARK: 11. Security Hardening Regressions (C7, C9, C1..C4, PROBE_1A..1D, CSPRNG 500, R6_2b)
 
     func test_ipaScanner_C7_symAppexDecoyJson_and_C9_PBeforeZContents_detectedHighRisk() throws {
         let dir = try makeTempDir(prefix: "r7_c7_c9_pass3")
@@ -4751,7 +4751,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.2, "2048x32KB unclosed OpenStep scan took \(elapsed)s (must be < 0.2s)")
     }
 
-    // MARK: 12. Iteration 8 Remediation Regression Tests (E3, E4, E5, E8, UTF-16BE leading-space, B1 inline Phase 2)
+    // MARK: 12. Security Hardening Regressions (E3, E4, E5, E8, UTF-16BE leading-space, B1 inline secondary scan)
 
     func test_ipaScanner_R8_E3_E4_Pass3QuotaStarvation_and_E5_E8_FileVsDirCollisions() throws {
         let dir = try makeTempDir(prefix: "r8_pass3_e3_e4_e5_e8")
@@ -5011,7 +5011,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         bin.replaceSubrange((headerSize + segSize)..<(headerSize + sizeofcmds), with: Data(bytes: &sect, count: sectCmdSize))
 
         // Place 65,536 head selectors near offset 20.5 MB followed by 32,768 substring-matching selectors before 24 MB
-        // so inline Phase 2 executes (< 4 MB remaining in headSubranges) and must respect maxGeneralBeforeTail.
+        // so inline secondary scan executes (< 4 MB remaining in headSubranges) and must respect maxGeneralBeforeTail.
         var cursor = sectOff + 20 * 1024 * 1024 + 512 * 1024
         for i in 0..<65_536 {
             let s = "h_\(i)\0"
@@ -5039,7 +5039,7 @@ final class AuditV135Vector4AndParsersTests: XCTestCase {
         )
     }
 
-    // MARK: 13. Iteration 9 Remediation Regression Tests (FairPlay 1-Gap Penalty & parseXMLPlist Empty Decoy Step 2/3)
+    // MARK: 13. Security Hardening Regressions (FairPlay 1-Gap Penalty & parseXMLPlist Empty Decoy fallback parsing)
 
     func test_machoParser_R9_forgedFairPlay_C1_gapPenaltyRegression_WRAP200_and_500CSPRNG() throws {
         let dir = try makeTempDir(prefix: "r9_fairplay_gap_penalty")

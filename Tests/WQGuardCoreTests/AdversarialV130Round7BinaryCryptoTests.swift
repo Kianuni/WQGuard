@@ -2,7 +2,7 @@
 //  AdversarialV130Round7BinaryCryptoTests.swift
 //  WQGuardCoreTests
 //
-//  Deep Security Audit Suite (Round 7): Mach-O Loader, Dynamic Fixups, Syscall Phase Alignment & CSBlob DER/XML Hardening.
+//  Deep Security Audit Suite: Mach-O Loader, Dynamic Fixups, Syscall Alignment & CSBlob DER/XML Hardening.
 //
 
 import XCTest

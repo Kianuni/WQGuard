@@ -2,7 +2,7 @@
 //  AdversarialM4CLITests.swift
 //  WQGuardCoreTests
 //
-//  Milestone 4 CLI Adversarial Challenger Test Suite:
+//  CLI Adversarial Security Test Suite:
 //  1. Argument Fuzzing & Boundary Combinations (missing args, inline empty =, malformed flags, invalid formats)
 //  2. Pipe Redirection & Stream Purity (JSON parseability, Markdown/Text cleanliness, zero ANSI leakage)
 //  3. Exit Code Verification (0 for version/help/clean/whitelisted, 1 for 0day/exploit, 2 for syntax/IO errors)

@@ -3,7 +3,7 @@
 //  WQGuardCoreTests
 //
 //  Tier 5 — Binary & CSBlob White-Box Adversarial Stress Suite.
-//  Created for Milestone 6 Adversarial Coverage Hardening by challenger_m6_1.
+//  Adversarial Coverage Hardening Test Suite.
 //
 //  Coverage Scope:
 //  - MachOArchitecture & CPU Subtype Mappings with ABI masks

@@ -2,7 +2,7 @@
 //  AdversarialM3It2Challenger2Tests.swift
 //  WQGuardCoreTests
 //
-//  Empirical Adversarial Stress-Test Suite by Challenger m3_2.
+//  Empirical Adversarial Stress-Test Suite for Mach-O & Archive Edge Cases.
 //  Rigorous testing of:
 //  1. Dual-branch version boundaries (iOS 26.7.2 vs 26.7.3, iOS 27.2.0 vs 27.2.1) across all 13 cataloged CVEs.
 //  2. All 16 negative MITM exclusions in Surge/WQGuard-Brotli-Shield.sgmodule and SurgeBrotliShieldHelper.

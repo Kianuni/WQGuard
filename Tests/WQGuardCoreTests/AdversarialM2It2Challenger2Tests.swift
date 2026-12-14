@@ -3,7 +3,7 @@ import Foundation
 import MachO
 @testable import WQGuardCore
 
-/// Adversarial stress tests for Milestone 2 Iteration 2:
+/// Adversarial stress tests for container & path boundary validation:
 /// Empirical verification of Universal FAT binary scanning (FAT_CIGAM / FAT_MAGIC / FAT_64)
 /// and integer safety / overflow protections across MachOParser and MachOScanner.
 final class AdversarialM2It2Challenger2Tests: XCTestCase {

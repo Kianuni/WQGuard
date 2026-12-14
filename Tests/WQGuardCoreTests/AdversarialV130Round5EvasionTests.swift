@@ -2,7 +2,7 @@
 //  AdversarialV130Round5EvasionTests.swift
 //  WQGuardCoreTests
 //
-//  Round 5 detection-coverage regression tests for the WQGuard static scanner.
+//  Detection-coverage regression tests for the WQGuard static scanner.
 //  Each test builds a synthetic Mach-O / bundle / IPA and asserts the scanner's
 //  SECURE outcome (HIGH_RISK / not whitelisted). Out-of-scope notes are in the
 //  coordinator report rather than encoded as tests.

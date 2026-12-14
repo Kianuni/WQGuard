@@ -1052,7 +1052,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         ]
         for (platform, relPath) in physicalMap {
             let content = try String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)
-            XCTAssertTrue(content.contains("#!version=1.3.6"), "\(relPath) missing #!version=1.3.6")
+            XCTAssertTrue(content.contains("#!version=1.3.7"), "\(relPath) missing #!version=1.3.7")
             let res = SurgeBrotliShieldHelper.shared.validateShield(content: content, for: platform)
             XCTAssertTrue(res.isCompliant, "\(relPath) failed validation: \(res.errors)")
             XCTAssertTrue(res.missingExclusions.isEmpty)
@@ -1085,12 +1085,12 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         XCTAssertNil(try runJS(setup: "")["status"])
     }
 
-    // MARK: - E2E 08: Built build/WQGuard_v1.3.6.ipa Package & Manifest Audit
+    // MARK: - E2E 08: Built build/WQGuard_v1.3.7.ipa Package & Manifest Audit
 
     func test_e2e_08_builtV135IPAPackageAndManifestAudit() throws {
-        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.3.6.ipa")
+        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.3.7.ipa")
         guard FileManager.default.fileExists(atPath: ipaURL.path) else {
-            throw XCTSkip("build/WQGuard_v1.3.6.ipa not present at \(ipaURL.path)")
+            throw XCTSkip("build/WQGuard_v1.3.7.ipa not present at \(ipaURL.path)")
         }
 
         let beforeSnap = try ReadOnlyAssertions.captureSnapshot(of: [ipaURL])
@@ -1104,8 +1104,8 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         let plistEntry = try XCTUnwrap(entries.first { $0.path == "Payload/WQGuard.app/Info.plist" })
         let plistData = try reader.extract(entry: plistEntry)
         let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any])
-        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.3.6")
-        XCTAssertEqual(plist["CFBundleVersion"] as? String, "27")
+        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.3.7")
+        XCTAssertEqual(plist["CFBundleVersion"] as? String, "28")
         XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "com.wqguard.app")
 
         let execEntry = try XCTUnwrap(entries.first { $0.path == "Payload/WQGuard.app/WQGuard" })
@@ -1118,7 +1118,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
 
         let finding = try SecurityPipeline.shared.scanIPA(at: ipaURL)
         XCTAssertEqual(finding.bundleId, "com.wqguard.app")
-        XCTAssertEqual(finding.version, "1.3.6")
+        XCTAssertEqual(finding.version, "1.3.7")
         XCTAssertEqual(finding.riskTier, .knownTool)
         XCTAssertTrue(finding.isWhitelisted)
         XCTAssertEqual(finding.whitelistedToolName, "WQGuard")
@@ -1136,7 +1136,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
             finding.indicators.contains { ind in
                 forbiddenPrefixes.contains { ind.signature.hasPrefix($0) }
             },
-            "Built WQGuard_v1.3.6.ipa unexpectedly triggered forbidden indicator: \(finding.indicators.map(\.signature))"
+            "Built WQGuard_v1.3.7.ipa unexpectedly triggered forbidden indicator: \(finding.indicators.map(\.signature))"
         )
 
         let afterSnap = try ReadOnlyAssertions.captureSnapshot(of: [ipaURL])
@@ -1174,17 +1174,17 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
     func test_e2e_10_r3RepositoryHygiene_versionSync_and_preservedConstants() throws {
         let infoData = try Data(contentsOf: repoRoot.appendingPathComponent("WQGuard/Resources/Info.plist"))
         let info = try XCTUnwrap(try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any])
-        XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.3.6")
-        XCTAssertEqual(info["CFBundleVersion"] as? String, "27")
+        XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.3.7")
+        XCTAssertEqual(info["CFBundleVersion"] as? String, "28")
 
         let pbx = try String(contentsOf: repoRoot.appendingPathComponent("WQGuard.xcodeproj/project.pbxproj"), encoding: .utf8)
-        XCTAssertTrue(pbx.contains("MARKETING_VERSION = 1.3.6;"))
-        XCTAssertTrue(pbx.contains("CURRENT_PROJECT_VERSION = 27;"))
-        XCTAssertFalse(pbx.contains("MARKETING_VERSION = 1.3.5;"))
+        XCTAssertTrue(pbx.contains("MARKETING_VERSION = 1.3.7;"))
+        XCTAssertTrue(pbx.contains("CURRENT_PROJECT_VERSION = 28;"))
+        XCTAssertFalse(pbx.contains("MARKETING_VERSION = 1.3.6;"))
 
         let settings = try String(contentsOf: repoRoot.appendingPathComponent("WQGuard/App/Views/Settings/SettingsView.swift"), encoding: .utf8)
-        XCTAssertTrue(settings.contains("1.3.6"))
-        XCTAssertTrue(settings.contains("\"27\""))
+        XCTAssertTrue(settings.contains("1.3.7"))
+        XCTAssertTrue(settings.contains("\"28\""))
 
         XCTAssertEqual(WQGuardCLIMetadata.version, "1.0.0")
         XCTAssertEqual(ScanSession(findings: []).engineVersion, "1.0.0")
@@ -1877,7 +1877,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         }
     }
 
-    // MARK: - Fix 4 Regression: Gate 3 LibYAML Quote/Flow/Block/Script & Reviewer 2 Edges
+    // MARK: - LibYAML Quote/Flow/Block/Script Edge-Case Regressions
 
     func test_fix4_parseStashYAML_gate3LibYAMLQuoteFlowBlockAndScriptParity() throws {
         let validStash = SurgeBrotliShieldHelper.shared.generateShieldContent(for: .stash)
@@ -1895,7 +1895,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         """
 
         let invalidLibYAMLCases: [(String, String)] = [
-            // Single-line quote trailing garbage (Challenger 2 #36, #57, #58; Reviewer 1; Reviewer 2)
+            // Single-line quote trailing garbage
             ("squote_backslash_trailing_bar", "extra: 'foo\\' bar\n" + validStash),
             ("singleline_dq_trailing_extra", "extra: \"hello\" extra\n" + validStash),
             ("singleline_sq_trailing_extra", "extra: 'hello' extra\n" + validStash),
@@ -1906,7 +1906,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
                 validStash.replacingOccurrences(of: "    - \"*.xyz\"", with: "    - \"*.xyz\" extra")
             ),
 
-            // Flow collections: missing commas, leading/double commas, trailing garbage (Challenger 2 #45-47; Reviewer 1; Reviewer 2)
+            // Flow collections: missing commas, leading/double commas, trailing garbage
             ("flow_seq_missing_comma_two_quotes", "extra: [\"a\" \"b\"]\n" + validStash),
             ("flow_seq_missing_comma_quote_number", "extra: [\"a\" 123]\n" + validStash),
             ("flow_seq_multiline_quote_no_comma", "extra: [\n  \"hello\n  world\" 123\n]\n" + validStash),
@@ -1917,11 +1917,11 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
             ("flow_seq_trailing_garbage", "extra: [1, 2] extra\n" + validStash),
             ("flow_map_trailing_garbage", "extra: {a: 1} extra\n" + validStash),
 
-            // Block scalar terminated by < contentIndent comment followed by indented line (Challenger 2 #63)
+            // Block scalar terminated by < contentIndent comment followed by indented line
             ("block_2_comment_indent1_then_indent2", "extra: |2\n # comment\n  hello\n" + validStash),
             ("name_block_2_comment_indent1_then_indent2", "name: |2\n # comment\n  hello\n" + tailFromDesc),
 
-            // Indented lines after non-http top-level scalars (Challenger 2 #71-74)
+            // Indented lines after non-http top-level scalars
             ("indented_mapping_after_top_dq", "extra: \"Test\"\n  nested: 1\n" + validStash),
             ("indented_scalar_after_top_dq", "extra: \"Test\"\n  continuation\n" + validStash),
             ("indented_list_after_top_dq", "extra: \"Test\"\n  - item\n" + validStash),
@@ -1935,7 +1935,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
         }
 
         let validLibYAMLCases: [(String, String)] = [
-            // Valid single-line quote/flow controls (Reviewer 1 & LibYAML controls)
+            // Valid single-line quote/flow controls
             ("valid_name_dq_inline_comment", "name: \"hello\" # comment\n" + tailFromDesc),
             ("valid_name_dq_adjacent_hash", "name: \"hello\"#comment\n" + tailFromDesc),
             ("valid_quoted_key_space_before_colon", "\"name\" : \"Test\"\n" + tailFromDesc),
@@ -1945,7 +1945,7 @@ final class AuditV135EndToEndSweepTests: XCTestCase {
             ("valid_flow_key_mapping", "[1, 2]: 3\n" + validStash),
             ("valid_plain_scalar_multiline_dash", "extra: Test\n  - item\n" + validStash),
 
-            // Valid nested http.script structures (Challenger 2 #64, #81, #82)
+            // Valid nested http.script structures
             (
                 "valid_block_literal_in_http_script_list_item",
                 validStash.replacingOccurrences(

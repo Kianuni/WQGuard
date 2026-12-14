@@ -2,7 +2,7 @@
 //  AdversarialV130Round1SyscallTests.swift
 //  WQGuardCoreTests
 //
-//  Independent Adversarial Red-Team Challenger (Round 1):
+//  Adversarial Syscall & Mach-O Inspection Test Suite:
 //  ARM64 `svc #0x80` (`0xD4001001`) Direct Syscall Scanner torture suite covering:
 //  1. Literal & metadata section false-positive torture + unaligned byte boundaries + other `svc` immediates
 //  2. CPU architecture filtering (`x86_64`, `i386`, `armv7`, `armv7s` vs `arm64`, `arm64e`, `arm64_32`)

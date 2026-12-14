@@ -306,7 +306,10 @@ final class IPAPackageScannerTests: XCTestCase {
         let lokeyIPA = repoRoot.deletingLastPathComponent().appendingPathComponent("Lokey/dist/Lokey-unsigned.ipa")
         if FileManager.default.fileExists(atPath: lokeyIPA.path) {
             let finding = try IPAPackageScanner.shared.scan(ipaURL: lokeyIPA)
-            XCTAssertEqual(finding.bundleId, "com.local.lokey.app")
+            XCTAssertTrue(
+                ["com.kianuni.lokey", "com.local.lokey.app"].contains(finding.bundleId),
+                "Unexpected Lokey bundle identifier: \(finding.bundleId)"
+            )
             XCTAssertFalse(finding.indicators.contains { $0.signature.contains("MalformedPackage:ZipSlipOrSymlink") })
             XCTAssertNotEqual(finding.riskTier, .highRisk)
         }

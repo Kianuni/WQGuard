@@ -2,7 +2,7 @@
 //  AdversarialV130Round6SystemIOTests.swift
 //  WQGuardCoreTests
 //
-//  Independent Adversarial Red-Team Challenger (v1.3.0 Round 6 — System I/O):
+//  System I/O & Descriptor Isolation Regression Suite:
 //  1. Firmware version parsing (betas, RC, padded, overflow, Unicode digits, newlines) + CLI exit codes
 //  2. Report / output injection (Markdown table & heading integrity, JSON round-trip, terminal control chars)
 //  3. `installation_proxy` registry snapshot abuse (nesting depth, 50k records, odd entitlement value types,

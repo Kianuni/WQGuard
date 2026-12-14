@@ -145,6 +145,7 @@ public final class CSStore2Parser: Sendable {
     /// Built-in localized Chinese display names for system and popular third-party applications.
     public static let builtInChineseNames: [String: String] = [
         "com.apple.AppStore": "App Store",
+        "com.apple.MobileStore": "iTunes Store",
         "com.apple.mobilesafari": "Safari 浏览器",
         "com.apple.weather": "天气",
         "com.apple.news": "Apple News",

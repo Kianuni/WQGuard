@@ -352,7 +352,7 @@ final class SecurityAuditV121RegressionTests: XCTestCase {
         // 5. Verify both Surge .sgmodule files on disk match valid Surge syntax
         for relPath in ["Shields/Surge/WQGuard-Brotli-Shield.sgmodule", "Surge/WQGuard-Brotli-Shield.sgmodule"] {
             let sg = try String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)
-            XCTAssertTrue(sg.contains("#!version=1.3.6"), "\(relPath) must carry version 1.3.6")
+            XCTAssertTrue(sg.contains("#!version=1.3.7"), "\(relPath) must carry version 1.3.7")
             XCTAssertTrue(sg.contains("script-path=https://raw.githubusercontent.com/Kianuni/WQGuard/main/Shields/scripts/brotli-guard.js"))
             XCTAssertFalse(sg.contains("script-text="), "\(relPath) must not use invalid script-text=")
             XCTAssertTrue(SurgeBrotliShieldHelper.shared.validateModule(content: sg).isCompliant)
@@ -734,7 +734,7 @@ final class SecurityAuditV121RegressionTests: XCTestCase {
         }
     }
 
-    // MARK: - Round 2 Deep Audit Regressions (R2-1 .. R2-8)
+    // MARK: - Extended Deep Audit Regressions
 
     func testR2_1_WhitelistSpoofingBypass_ExpandedThreats_BehavioralTuple_And_PiggybackedAppGroups_Blocked() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wqg_r2_1_\(UUID().uuidString)")

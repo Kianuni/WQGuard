@@ -2,7 +2,7 @@
 //  AdversarialM6Challenger2Tests.swift
 //  WQGuardCoreTests
 //
-//  Tier 5 White-Box Adversarial Hardening Suite by Challenger m6_2.
+//  White-Box Adversarial Hardening Test Suite.
 //  Exhaustively targets:
 //  1. ContainerScanner & MCMReader (symlink traps, cycles, dangling links, multithreaded RAII, quota/corrupt plists)
 //  2. CSStore2Reader / Parser (exact boundary file sizes, plugin records, malformed strings, Unicode sanitization)

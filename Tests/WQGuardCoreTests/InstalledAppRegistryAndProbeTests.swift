@@ -1382,4 +1382,349 @@ final class InstalledAppRegistryAndProbeTests: XCTestCase {
         XCTAssertEqual(scanner.evaluateRecord(sideloadedFakeShazam).riskTier, .highRisk)
         XCTAssertTrue(scanner.isAppleSystemOrFirstPartyApp(preinstalledGarageBand))
     }
+
+    // MARK: - 9. Issue #3: Preinstalled Removable iTunes Store & Official Apple Stock Apps vs Spoofs
+
+    func testIssue3_officialRemovableITunesStoreAndAppleStockApps_pymobiledevice3AndDeviceCtl_zeroFalsePositives() throws {
+        let scanner = InstalledAppRegistryScanner.shared
+        let pipeline = SecurityPipeline.shared
+
+        // 1. Exact `pymobiledevice3 apps list` payload shape observed on unmodified HK iPhone 17 for `com.apple.MobileStore`
+        let pymobiledevice3JSON: [String: Any] = [
+            "com.apple.MobileStore": [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "CFBundleShortVersionString": "1.0",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/E47C018B-625E-4642-8693-15A0E504D38E/MobileStore.app",
+                "UIBackgroundModes": ["audio"],
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.private.tcc.allow": [
+                        "kTCCServiceAddressBook",
+                        "kTCCServiceCamera",
+                        "kTCCServiceFaceID",
+                        "kTCCServiceMediaLibrary"
+                    ],
+                    "com.apple.itunesstored.private": true
+                ]
+            ],
+            // Same stock app with an internal Apple Team ID omitted from static sets
+            "com.apple.MobileStore.InternalTeam": [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "CFBundleShortVersionString": "1.0",
+                "ApplicationType": "System",
+                "TeamIdentifier": "UNLISTAPLM",
+                "Path": "/private/var/containers/Bundle/Application/E47C018B-625E-4642-8693-15A0E504D38F/MobileStore.app",
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.itunesstored.private": true,
+                    "com.apple.private.tcc.allow": ["kTCCServiceMediaLibrary"]
+                ]
+            ],
+            // Newly cataloged official Apple Invites (`com.apple.rsvp`) with `group.rsvp.*`
+            "com.apple.rsvp": [
+                "CFBundleIdentifier": "com.apple.rsvp",
+                "CFBundleDisplayName": "Invites",
+                "CFBundleShortVersionString": "1.0",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-RSVP/RSVP.app",
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.security.application-groups": ["group.rsvp.shared"]
+                ]
+            ]
+        ]
+
+        // Parse isolated `com.apple.MobileStore` snapshot as exported by `pymobiledevice3 apps list`
+        let mobileStoreOnlyData = try JSONSerialization.data(
+            withJSONObject: ["com.apple.MobileStore": pymobiledevice3JSON["com.apple.MobileStore"]!],
+            options: []
+        )
+        let mobileStoreRecords = try scanner.parseSnapshotData(mobileStoreOnlyData)
+        XCTAssertEqual(mobileStoreRecords.count, 1)
+        let mobileStore = try XCTUnwrap(mobileStoreRecords.first)
+        XCTAssertEqual(mobileStore.bundleId, "com.apple.MobileStore")
+        XCTAssertTrue(scanner.isAppleSystemOrFirstPartyApp(mobileStore))
+        XCTAssertTrue(scanner.evaluateRecords(mobileStoreRecords, includeAppStoreApps: false).isEmpty)
+        XCTAssertTrue(scanner.evaluateRecords(mobileStoreRecords, includeAppStoreApps: true).isEmpty)
+        let merged = pipeline.correlateAndMergeFindings(
+            registryRecords: mobileStoreRecords,
+            packageFindings: [],
+            probeFindings: [],
+            includeAppStoreApps: true
+        )
+        XCTAssertTrue(merged.findings.isEmpty)
+        XCTAssertEqual(CSStore2Parser.builtInChineseNames["com.apple.MobileStore"], "iTunes Store")
+
+        // Verify internal-team variant & `com.apple.rsvp`
+        for key in ["com.apple.MobileStore.InternalTeam", "com.apple.rsvp"] {
+            let dict = try XCTUnwrap(pymobiledevice3JSON[key] as? [String: Any])
+            let rec = try XCTUnwrap(InstalledAppRegistryRecord.fromDictionary(dict))
+            XCTAssertTrue(scanner.isAppleSystemOrFirstPartyApp(rec), "\(key) must pass first-party verification")
+            XCTAssertTrue(scanner.evaluateRecords([rec], includeAppStoreApps: true).isEmpty)
+        }
+
+        // 2. App-Store-reinstalled `com.apple.MobileStore` (`ApplicationType: User` + official App Store signer without provisioning profile)
+        let appStoreReinstalledMobileStore = try XCTUnwrap(InstalledAppRegistryRecord.fromDictionary([
+            "CFBundleIdentifier": "com.apple.MobileStore",
+            "CFBundleDisplayName": "iTunes Store",
+            "CFBundleShortVersionString": "1.0",
+            "ApplicationType": "User",
+            "SignerIdentity": "Apple iPhone OS Application Signing",
+            "ProfileValidated": false,
+            "IsAppStoreVendable": true,
+            "Path": "/private/var/containers/Bundle/Application/UUID-AS-MS/MobileStore.app",
+            "UIBackgroundModes": ["audio"],
+            "Entitlements": [
+                "platform-application": true,
+                "com.apple.private.tcc.allow": ["kTCCServiceMediaLibrary"],
+                "com.apple.itunesstored.private": true
+            ]
+        ]))
+        XCTAssertTrue(scanner.isAppleSystemOrFirstPartyApp(appStoreReinstalledMobileStore))
+        XCTAssertTrue(scanner.evaluateRecords([appStoreReinstalledMobileStore], includeAppStoreApps: true).isEmpty)
+
+        // 3. `xcrun devicectl` removable `com.apple.MobileStore` + all 14 sibling official Apple Deployment Guide stock bundle IDs
+        let newlyCatalogedStockIds = [
+            "com.apple.MobileStore",
+            "com.apple.rsvp",
+            "com.apple.music.classical",
+            "com.apple.visionproapp",
+            "com.apple.musicapps.remote",
+            "com.apple.FinalCutApp",
+            "com.apple.FinalCutApp.companion",
+            "com.apple.mobilelogic",
+            "com.apple.AppStoreConnect",
+            "com.apple.Research",
+            "com.apple.classroom",
+            "com.apple.schoolwork.ClassKitApp",
+            "com.apple.business-essentials",
+            "com.apple.ios.configurator",
+            "com.apple.iCloudDriveApp"
+        ]
+        for stockBid in newlyCatalogedStockIds {
+            let ctlRec = try XCTUnwrap(InstalledAppRegistryRecord.fromDeviceCtlDictionary([
+                "bundleIdentifier": stockBid,
+                "name": stockBid,
+                "defaultApp": false,
+                "internalApp": false,
+                "builtByDeveloper": false,
+                "url": "file:///private/var/containers/Bundle/Application/UUID-CTL/\(stockBid).app/"
+            ]))
+            XCTAssertTrue(
+                scanner.isAppleSystemOrFirstPartyApp(ctlRec),
+                "Official devicectl removable stock bundle \(stockBid) must be recognized as Apple first-party app"
+            )
+            XCTAssertTrue(scanner.evaluateRecords([ctlRec], includeAppStoreApps: true).isEmpty)
+
+            let sysRec = try XCTUnwrap(InstalledAppRegistryRecord.fromDictionary([
+                "CFBundleIdentifier": stockBid,
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-SYS/\(stockBid).app",
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.itunesstored.private": true,
+                    "com.apple.private.tcc.allow": ["kTCCServiceMediaLibrary"]
+                ]
+            ]))
+            XCTAssertTrue(
+                scanner.isAppleSystemOrFirstPartyApp(sysRec),
+                "Official installation_proxy stock bundle \(stockBid) must pass without false positives"
+            )
+            XCTAssertTrue(scanner.evaluateRecords([sysRec], includeAppStoreApps: true).isEmpty)
+        }
+    }
+
+    func testIssue3_spoofedComAppleMobileStoreAndStockBundleIds_sideloadEnterpriseAdHocAndTrollStore_caughtHighRisk() throws {
+        let scanner = InstalledAppRegistryScanner.shared
+
+        let spoofCases: [(label: String, dict: [String: Any])] = [
+            // 1. Personal developer certificate sideload
+            ("dev_cert_sideload", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "User",
+                "SignerIdentity": "Apple Development: Attacker (EVILTEAM99)",
+                "ProfileValidated": true,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK1/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.developer.team-identifier": "EVILTEAM99",
+                    "application-identifier": "EVILTEAM99.com.apple.MobileStore",
+                    "com.apple.private.tcc.allow": ["kTCCServiceAddressBook"]
+                ]
+            ]),
+            // 2. Enterprise / distribution certificate sideload
+            ("enterprise_dist_sideload", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "User",
+                "SignerIdentity": "iPhone Distribution: Evil Corp",
+                "ProfileValidated": true,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK2/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.private.tcc.allow": ["kTCCServiceCamera"]
+                ]
+            ]),
+            // 3. Debug entitlement (`get-task-allow`) on disguised System registration
+            ("get_task_allow_system", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK3/MobileStore.app",
+                "Entitlements": [
+                    "get-task-allow": true,
+                    "platform-application": true
+                ]
+            ]),
+            // 4. Explicit Ad Hoc / ldid signer
+            ("adhoc_signer_system", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "SignerIdentity": "Ad Hoc",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK4/MobileStore.app",
+                "Entitlements": [
+                    "platform-application": true
+                ]
+            ]),
+            // 5. Unsigned / TrollStore User-registered spoof carrying App Store metadata decoys
+            ("unsigned_user_dsid_spoof", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "User",
+                "ProfileValidated": false,
+                "IsAppStoreVendable": true,
+                "ApplicationDSID": 99999,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK5/MobileStore.app",
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.private.tcc.allow": ["kTCCServiceAddressBook"],
+                    "com.apple.itunesstored.private": true
+                ]
+            ]),
+            // 6. System-registered hijack declaring `no-sandbox`
+            ("system_no_sandbox_hijack", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK6/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.private.security.no-sandbox": true,
+                    "platform-application": true
+                ]
+            ]),
+            // 7. System-registered hijack declaring `no-container`
+            ("system_no_container_hijack", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK7/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.private.security.no-container": true
+                ]
+            ]),
+            // 8a. Staged record with unlisted explicit Entitlements team-identifier & mismatched application-identifier
+            ("unlisted_explicit_ent_team_mismatch", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK8A/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.developer.team-identifier": "EVILTEAM99",
+                    "application-identifier": "EVILTEAM99.com.evil.implant",
+                    "com.apple.private.tcc.allow": ["kTCCServiceAddressBook"]
+                ]
+            ]),
+            // 8b. Staged record with unlisted explicit Entitlements team-identifier & wildcard application-identifier
+            ("unlisted_explicit_ent_team_wildcard", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK8B/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.developer.team-identifier": "EVILTEAM99",
+                    "application-identifier": "EVILTEAM99.*",
+                    "com.apple.private.tcc.allow": ["kTCCServiceAddressBook"]
+                ]
+            ]),
+            // 8c. Staged record with unlisted explicit Entitlements team-identifier and no application-identifier
+            ("unlisted_explicit_ent_team_no_appid", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "System",
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK8C/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.developer.team-identifier": "EVILTEAM99",
+                    "com.apple.private.tcc.allow": ["kTCCServiceAddressBook"]
+                ]
+            ]),
+            // 9. Forged App Store signer carrying victim App Group (`group.io.metamask`) + TCC bypass
+            ("forged_signer_victim_appgroup", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "User",
+                "SignerIdentity": "Apple iPhone OS Application Signing",
+                "ProfileValidated": false,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK9/MobileStore.app",
+                "Entitlements": [
+                    "com.apple.security.application-groups": ["group.io.metamask"],
+                    "com.apple.private.tcc.allow": ["kTCCServicePhotos"]
+                ]
+            ]),
+            // 10a. Forged App Store signer with wallet display name impersonation (`MetaMask`) + platform-application
+            ("forged_signer_brand_displayname", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "MetaMask",
+                "ApplicationType": "User",
+                "SignerIdentity": "Apple iPhone OS Application Signing",
+                "ProfileValidated": false,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK10A/MobileStore.app",
+                "Entitlements": [
+                    "platform-application": true
+                ]
+            ]),
+            // 10b. Forged App Store signer carrying bare `*` keychain wildcard
+            ("forged_signer_bare_star_keychain", [
+                "CFBundleIdentifier": "com.apple.MobileStore",
+                "CFBundleDisplayName": "iTunes Store",
+                "ApplicationType": "User",
+                "SignerIdentity": "Apple iPhone OS Application Signing",
+                "ProfileValidated": false,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK10B/MobileStore.app",
+                "Entitlements": [
+                    "keychain-access-groups": ["*"]
+                ]
+            ]),
+            // 11. Arbitrary non-canonical `com.apple.*` bundle attempting platform escalation
+            ("unknown_com_apple_fakestore", [
+                "CFBundleIdentifier": "com.apple.fakestore",
+                "CFBundleDisplayName": "Fake Store",
+                "ApplicationType": "System",
+                "IsAppStoreVendable": true,
+                "Path": "/private/var/containers/Bundle/Application/UUID-ATK11/FakeStore.app",
+                "Entitlements": [
+                    "platform-application": true,
+                    "com.apple.itunesstored.private": true
+                ]
+            ])
+        ]
+
+        for (label, dict) in spoofCases {
+            let rec = try XCTUnwrap(InstalledAppRegistryRecord.fromDictionary(dict), "Failed to build \(label)")
+            XCTAssertFalse(
+                scanner.isAppleSystemOrFirstPartyApp(rec),
+                "Spoofed case '\(label)' must NOT pass as Apple first-party app"
+            )
+            XCTAssertEqual(
+                scanner.evaluateRecord(rec).riskTier,
+                .highRisk,
+                "Spoofed case '\(label)' must be flagged .highRisk"
+            )
+            let audited = scanner.evaluateRecords([rec], includeAppStoreApps: true)
+            XCTAssertEqual(audited.count, 1, "Spoofed case '\(label)' must surface in evaluateRecords")
+            XCTAssertEqual(audited.first?.riskTier, .highRisk, "Spoofed case '\(label)' evaluateRecords risk must be .highRisk")
+        }
+    }
 }

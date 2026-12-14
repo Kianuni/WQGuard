@@ -2,7 +2,7 @@
 //  AdversarialV130Round4ParserFuzzTests.swift
 //  WQGuardCoreTests
 //
-//  Independent Adversarial Red-Team Challenger (Round 4): Parser & Archive Robustness / Fuzzing.
+//  Parser & Archive Robustness / Fuzzing Test Suite.
 //
 //  NEW vectors only (Rounds 1-3 covered svc literal/metadata FP torture, arch filtering, FAT arm64/arm64e
 //  shadowing, custom RX sections, fake partial FairPlay, DoS caps, 2026 exploit catalog, firmware posture,

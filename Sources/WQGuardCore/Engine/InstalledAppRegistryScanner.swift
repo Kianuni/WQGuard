@@ -971,7 +971,22 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             "com.apple.calculator",
             "com.apple.camera",
             "com.apple.appstore",
-            "com.apple.preferences"
+            "com.apple.preferences",
+            "com.apple.mobilestore",
+            "com.apple.rsvp",
+            "com.apple.music.classical",
+            "com.apple.visionproapp",
+            "com.apple.musicapps.remote",
+            "com.apple.finalcutapp",
+            "com.apple.finalcutapp.companion",
+            "com.apple.mobilelogic",
+            "com.apple.appstoreconnect",
+            "com.apple.research",
+            "com.apple.classroom",
+            "com.apple.schoolwork.classkitapp",
+            "com.apple.business-essentials",
+            "com.apple.ios.configurator",
+            "com.apple.iclouddriveapp"
         ]
         for item in extras {
             ids.insert(item)
@@ -1185,7 +1200,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
         "group.generativeplayground.", "group.freeform.", "group.findmy.",
         "group.facetime.", "group.contacts.", "group.calendar.", "group.clock.",
         "group.camera.", "group.magnifier.", "group.measure.", "group.sports.",
-        "group.invites.", "group.games.", "group.preview.",
+        "group.invites.", "group.rsvp.", "group.games.", "group.preview.",
         "group.homedevicesetup.", "group.ses.", "group.sesuiservice.",
         "systemgroup.com.apple.", "systemgroup.apple."
     ]
@@ -1322,6 +1337,55 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let lowerBid = record.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Reject third-party App Groups, known sideload tool names, wallet/messenger impersonation,
+        // bare `*` keychain wildcards, and explicit non-Apple/wildcard application-identifiers
+        // BEFORE trusting any Apple signer identity or Apple-owned non-com.apple bundle ID.
+        if record.appGroups.contains(where: { !Self.isPermittedAppGroupForAppleSystemRecord($0) }) {
+            return false
+        }
+        if Self.matchKnownSideloadInfrastructure(bundleId: record.bundleId, displayName: record.displayName) != nil {
+            return false
+        }
+        if !ExpandedThreatCatalog.evaluateImpersonation(
+            bundleId: record.bundleId,
+            displayName: record.displayName,
+            installChannel: .developerSideloaded,
+            cryptid: 0
+        ).isEmpty || !Self.matchesExtraSideloadImpersonation(
+            bundleIds: [record.bundleId],
+            displayName: record.displayName
+        ).isEmpty {
+            return false
+        }
+        if record.keychainAccessGroups.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "*" }) {
+            return false
+        }
+        if let rawAppId = record.stringEntitlements["application-identifier"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !rawAppId.isEmpty {
+            let effectiveAppId: String = {
+                if let dotIdx = rawAppId.firstIndex(of: ".") {
+                    let prefix = String(rawAppId[..<dotIdx])
+                    if prefix == "0000000000"
+                        || prefix == "apple"
+                        || Self.knownAppleFirstPartyTeamIds.contains(prefix.uppercased())
+                        || ExpandedThreatCatalog.isStrictTenCharTeamId(prefix) {
+                        return String(rawAppId[rawAppId.index(after: dotIdx)...])
+                    }
+                }
+                return rawAppId
+            }()
+            if effectiveAppId.contains("*")
+                || (effectiveAppId.contains(".")
+                    && !effectiveAppId.hasPrefix("com.apple.")
+                    && !effectiveAppId.hasPrefix("is.workflow.")
+                    && !effectiveAppId.hasPrefix("com.shazam.")) {
+                return false
+            }
+        }
+
         if Self.appleOwnedNonComAppleBundleIds.contains(lowerBid) {
             guard !isJailbreakSubpath, hasLeadingSlash else { return false }
             return signer == "apple iphone os application signing"
@@ -1340,25 +1404,6 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 return hasLeadingSlash && !isJailbreakSubpath
             }
             // Any other non-empty signer (e.g. "Ad Hoc", "ldid", "Apple Development", "iPhone Distribution") is NEVER Apple OS.
-            return false
-        }
-
-        // Reject third-party App Groups, known sideload tool names, or wallet/messenger display-name impersonation.
-        if record.appGroups.contains(where: { !Self.isPermittedAppGroupForAppleSystemRecord($0) }) {
-            return false
-        }
-        if Self.matchKnownSideloadInfrastructure(bundleId: record.bundleId, displayName: record.displayName) != nil {
-            return false
-        }
-        if !ExpandedThreatCatalog.evaluateImpersonation(
-            bundleId: record.bundleId,
-            displayName: record.displayName,
-            installChannel: .developerSideloaded,
-            cryptid: 0
-        ).isEmpty || !Self.matchesExtraSideloadImpersonation(
-            bundleIds: [record.bundleId],
-            displayName: record.displayName
-        ).isEmpty {
             return false
         }
 
@@ -1557,7 +1602,8 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                         && (
                             (
                                 Self.canonicalRemovableAppleStockBundleIds.contains(lowerBid)
-                                && (!hasFullSandboxDisable || (isGenuineAppleNoSandboxStockApp && (!hasUnlistedExplicitEntTeam || hasDotQualifiedValidComAppleAppId)))
+                                && (!hasUnlistedExplicitEntTeam || hasDotQualifiedValidComAppleAppId)
+                                && (!hasFullSandboxDisable || isGenuineAppleNoSandboxStockApp)
                             ) || (
                                 !hasFullSandboxDisable
                                 && !hasDisallowedStagedPrivilegeForUnknownBundle
