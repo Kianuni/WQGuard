@@ -392,6 +392,8 @@ swift build -c release --product wqguard-cli
   *Air-gapped iOS Chinese keyboard (26-key Full Pinyin with phrase swipe, native 2-row 9-key T9 & Xiaohe/Ziranma/Microsoft/Sogou Shuangpin) pairing 1:1 native ergonomics with offline grammar-enhanced `.lokeypack` and automatic `isSecureTextEntry` isolation. Zero networking frameworks or socket symbols across host and `.appex`, auditable via `otool -L`, `nm -u`, or **WQGuard** ([App Store](https://apps.apple.com/app/lokey/id6837653938) · [`Lokey-Audit`](https://github.com/Kianuni/Lokey-Audit) · [`lokey-frost-pack`](https://github.com/Kianuni/lokey-frost-pack) · [Pack Studio](https://studio.lokeyink.com/)).*
 - **[Enkard](https://github.com/Kianuni/Enkard)** — 纯离线、零联网代码、硬件绑定 Apple Secure Enclave 安全芯片的 iPhone 私人加密卡包。  
   *Pure-offline, zero-network iPhone financial card vault hardware-bound to the Apple Secure Enclave with 38-segment supply-chain SHA-256 verification.*
+- **[Cutlo](https://github.com/Kianuni/Cutlo)** — 极简（`~1.6 MB`）、App Sandbox 物理零联网的原生 macOS 截图工具，支持端侧离线识别敏感信息与内部像素物理清零（`I(X_interior; Y_output) = 0`）防多模态大模型还原打码。  
+  *Minimal (`~1.6 MB`), zero-network sandboxed native macOS screenshot utility with offline sensitive-text auto-redaction and physical zero-information (`I=0`) CSPRNG anti-AI redaction.*
 - **更多同作者苹果生态开源工具 / More Ecosystem Tools**：[Erosion-CN](https://github.com/Kianuni/Erosion-CN) · [AppleFlow](https://github.com/Kianuni/AppleFlow) · [AppleLens](https://github.com/Kianuni/AppleLens) · [Camlo · 开幕](https://github.com/Kianuni/Camlo)
 
 ---
