@@ -357,12 +357,204 @@ public final class ContainerScanner: Sendable {
             }
         }
 
+        // 4. Staged SQLite 3 / WAL / Journal Exploit Seed Inspection (strict O_NOFOLLOW regular-file walk)
+        let sqliteIndicators = inspectContainerSQLitePayloadsNoFollow(containerRootURL: containerURL)
+        indicators.append(contentsOf: sqliteIndicators)
+
         return ContainerScanResult(
             containerURL: containerURL,
             metadata: metadata,
             escapingSymlinks: escapingSymlinks,
             indicators: indicators
         )
+    }
+
+    private struct ContainerInodeKey: Hashable {
+        let dev: dev_t
+        let ino: ino_t
+    }
+
+    /// Opens a directory descriptor strictly with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
+    /// and verifies `(st_dev, st_ino)` against `expectedStat` (when supplied) before handing ownership to `fdopendir`,
+    /// closing any `lstat` -> `opendir` symlink-swap TOCTOU window.
+    private static func openDirectoryNoFollow(_ path: String, expectedStat: stat? = nil) -> UnsafeMutablePointer<DIR>? {
+        let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        if let exp = expectedStat {
+            var fst = stat()
+            guard fstat(fd, &fst) == 0,
+                  (fst.st_mode & S_IFMT) == S_IFDIR,
+                  fst.st_dev == exp.st_dev,
+                  fst.st_ino == exp.st_ino else {
+                Darwin.close(fd)
+                return nil
+            }
+        }
+        guard let dp = fdopendir(fd) else {
+            Darwin.close(fd)
+            return nil
+        }
+        return dp
+    }
+
+    /// Bounded `O_NOFOLLOW` traversal inspecting regular files inside `containerRootURL` for staged weaponized SQLite databases
+    /// (`CVE-2026-145459` / `BookRestore`), never following directory or file symlinks and failing closed on decoy truncation or unreadable subdirectories.
+    private func inspectContainerSQLitePayloadsNoFollow(containerRootURL: URL) -> [ThreatIndicator] {
+        var rootSt = stat()
+        guard lstat(containerRootURL.path, &rootSt) == 0,
+              (rootSt.st_mode & S_IFMT) == S_IFDIR else {
+            return []
+        }
+
+        var regularFiles: [URL] = []
+        var visitedEntries = 0
+        let maxEntries = 16_384
+        let maxDepth = 32
+        var hitEntryLimit = false
+        var hitDepthLimit = false
+        var unreadableSubdirs: [String] = []
+
+        func walk(dirURL: URL, ancestors: Set<ContainerInodeKey>, depth: Int) {
+            if depth > maxDepth {
+                hitDepthLimit = true
+                return
+            }
+            if visitedEntries >= maxEntries {
+                hitEntryLimit = true
+                return
+            }
+            var dst = stat()
+            guard lstat(dirURL.path, &dst) == 0,
+                  (dst.st_mode & S_IFMT) == S_IFDIR else { return }
+            let key = ContainerInodeKey(dev: dst.st_dev, ino: dst.st_ino)
+            guard !ancestors.contains(key) else { return }
+            var nextAncestors = ancestors
+            nextAncestors.insert(key)
+
+            guard let dp = Self.openDirectoryNoFollow(dirURL.path, expectedStat: dst) else {
+                if dirURL.path != containerRootURL.path {
+                    unreadableSubdirs.append(dirURL.path)
+                }
+                return
+            }
+            defer { closedir(dp) }
+
+            var names: [String] = []
+            while let ent = readdir(dp) {
+                let name = withUnsafeBytes(of: ent.pointee.d_name) { raw -> String in
+                    String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
+                }
+                if name != "." && name != ".." {
+                    names.append(name)
+                }
+            }
+            names.sort()
+
+            for name in names {
+                if visitedEntries >= maxEntries {
+                    hitEntryLimit = true
+                    break
+                }
+                visitedEntries += 1
+                let childURL = dirURL.appendingPathComponent(name)
+                var cst = stat()
+                guard lstat(childURL.path, &cst) == 0 else { continue }
+                let mode = cst.st_mode & S_IFMT
+                if mode == S_IFREG && cst.st_size >= 28 {
+                    regularFiles.append(childURL)
+                } else if mode == S_IFDIR {
+                    walk(dirURL: childURL, ancestors: nextAncestors, depth: depth + 1)
+                }
+            }
+        }
+
+        walk(dirURL: containerRootURL, ancestors: [], depth: 0)
+
+        var indicators: [ThreatIndicator] = []
+        if hitEntryLimit || hitDepthLimit {
+            let reason = hitEntryLimit
+                ? WQLocale.pick(
+                    en: "entry cap (\(maxEntries) items) exceeded",
+                    zh: "超过容器条目扫描上限 (\(maxEntries) 项)"
+                )
+                : WQLocale.pick(
+                    en: "directory nesting depth cap (\(maxDepth)) exceeded",
+                    zh: "超过容器目录嵌套深度上限 (\(maxDepth) 层)"
+                )
+            indicators.append(ThreatIndicator(
+                signature: "CONTAINER_SQLITE_SCAN_TRUNCATED",
+                description: WQLocale.pick(
+                    en: "Container staged-SQLite inspection was truncated (\(reason)); excessive decoy files or deep nesting may conceal a staged exploit payload.",
+                    zh: "容器 SQLite 载荷排查因 \(reason) 被截断，大量诱饵文件或超深嵌套目录可能被用于隐藏恶意数据库载荷。"
+                ),
+                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                location: containerRootURL.path,
+                severity: .highRisk
+            ))
+        }
+        for unreadablePath in unreadableSubdirs.prefix(8) {
+            indicators.append(ThreatIndicator(
+                signature: "CONTAINER_SQLITE_UNREADABLE_SUBDIR",
+                description: WQLocale.pick(
+                    en: "Container contains an unreadable subdirectory ('\(unreadablePath)') that prevented complete staged-SQLite inspection.",
+                    zh: "容器内存在无法读取的子目录 ('\(unreadablePath)')，阻碍了完整 SQLite 载荷审查。"
+                ),
+                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                location: unreadablePath,
+                severity: .highRisk
+            ))
+        }
+
+        guard !regularFiles.isEmpty else { return indicators }
+
+        let ordered = regularFiles.sorted { lhs, rhs in
+            let lWal = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(lhs.path) != nil
+            let rWal = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(rhs.path) != nil
+            if lWal != rWal { return !lWal }
+            return lhs.path < rhs.path
+        }
+
+        var manifestSchemas: Set<String> = []
+        var bookRestoreSchemas: [String: ExpandedThreatCatalog.BookRestoreSchemaKind] = [:]
+        var sqliteCount = 0
+
+        for fileURL in ordered {
+            let baseDep = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(fileURL.path)
+            let forceManifest = baseDep.map { manifestSchemas.contains($0.lowercased()) } ?? false
+            let forceBR = baseDep.flatMap { bookRestoreSchemas[$0.lowercased()] } ?? .none
+            let res = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+                at: fileURL,
+                location: fileURL.path,
+                forceManifestSchemaPresent: forceManifest,
+                forceBookRestoreSchema: forceBR,
+                isEmbeddedInAppOrContainer: true
+            )
+            guard res.isSQLiteMagic else { continue }
+            sqliteCount += 1
+            if sqliteCount > ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget {
+                indicators.append(ThreatIndicator(
+                    signature: "CVE-2026-145459:SQLiteArchiveFlood",
+                    description: WQLocale.pick(
+                        en: "Container stages more than \(ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget) SQLite database/journal files, exceeding static SQLite inspection quota.",
+                        zh: "容器内暂存超过 \(ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget) 个 SQLite 数据库或日志文件，超出静态审查安全配额上限。"
+                    ),
+                    category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                    location: fileURL.path,
+                    severity: .highRisk
+                ))
+                break
+            }
+            let lowerFile = fileURL.path.lowercased()
+            if res.hasManifestSchema {
+                manifestSchemas.insert(lowerFile)
+            }
+            if res.bookRestoreSchemaKind != .none {
+                bookRestoreSchemas[lowerFile] = (bookRestoreSchemas[lowerFile] ?? .none).merged(with: res.bookRestoreSchemaKind)
+            }
+            indicators.append(contentsOf: res.indicators)
+        }
+
+        return indicators
     }
 
     /// Recursively inspects multiple App Group containers in a parent directory without following symlinks on the parent or child roots.
@@ -381,7 +573,7 @@ public final class ContainerScanner: Sendable {
             throw ContainerScannerError.notADirectory(cleanParentPath)
         }
 
-        guard let dp = opendir(cleanParentPath) else {
+        guard let dp = Self.openDirectoryNoFollow(cleanParentPath, expectedStat: parentSt) else {
             throw ContainerScannerError.unreadableDirectory(cleanParentPath, errno)
         }
         defer { closedir(dp) }
@@ -832,7 +1024,7 @@ public final class ContainerScanner: Sendable {
         var unreadableSubdirs: [String] = []
 
         func directoryHasNonDotEntries(at path: String) -> Bool? {
-            guard let subDir = opendir(path) else { return nil }
+            guard let subDir = Self.openDirectoryNoFollow(path) else { return nil }
             defer { closedir(subDir) }
             while let entry = readdir(subDir) {
                 let name = withUnsafeBytes(of: entry.pointee.d_name) { raw -> String in
@@ -855,7 +1047,7 @@ public final class ContainerScanner: Sendable {
             guard visitedDirs.insert(InodeKey(dev: dirSt.st_dev, ino: dirSt.st_ino)).inserted else {
                 return
             }
-            guard let dir = opendir(currentDirURL.path) else {
+            guard let dir = Self.openDirectoryNoFollow(currentDirURL.path, expectedStat: dirSt) else {
                 unreadableSubdirs.append(currentDirURL.path)
                 return
             }

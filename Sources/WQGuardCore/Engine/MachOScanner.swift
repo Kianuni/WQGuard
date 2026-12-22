@@ -216,10 +216,17 @@ public final class MachOScanner: @unchecked Sendable {
                 candidateStrings.append(extra)
             }
             let caseInsensitiveFwKeys = Set(SignatureCatalog.standaloneExploitDylibRules.keys).union([SignatureCatalog.targetDylibName])
+            let standaloneSymKeys = Set(SignatureCatalog.standaloneExploitSymbolRules.keys)
+            let exactTokenDaemonKeys: Set<String> = [
+                IOCTokenArmor.tBackupDaemon,
+                IOCTokenArmor.tMobileBackupDaemon,
+                IOCTokenArmor.tTCCDaemon,
+                IOCTokenArmor.tTCCDaemonSys
+            ]
             for extra in SignatureCatalog.standaloneExploitDylibRules.keys.sorted() where !candidateStrings.contains(extra) {
                 candidateStrings.append(extra)
             }
-            for extra in SignatureCatalog.standaloneExploitSymbolRules.keys.sorted() where !candidateStrings.contains(extra) {
+            for extra in standaloneSymKeys.sorted() where !candidateStrings.contains(extra) {
                 candidateStrings.append(extra)
             }
             for extra in SignatureCatalog.privateContainerSymbols.keys.sorted() where !candidateStrings.contains(extra) {
@@ -234,10 +241,22 @@ public final class MachOScanner: @unchecked Sendable {
 
             for target in candidateStrings {
                 let needle = Data(target.utf8)
-                if pathEnumKeys.contains(target) {
+                if pathEnumKeys.contains(target) || standaloneSymKeys.contains(target) {
                     let inSliceExact = inspectableBuffers.contains { Self.containsExactCStringSymbol(in: $0, symbolUTF8: needle) }
                     let inRawExact = checkRawToo && rawData != nil && Self.containsExactCStringSymbol(in: rawData!, symbolUTF8: needle)
                     if inSliceExact || inRawExact || symbolSet.contains(target) {
+                        textStrings.append(target)
+                    }
+                } else if exactTokenDaemonKeys.contains(target) {
+                    let inSliceToken = inspectableBuffers.contains { Self.containsDaemonServiceTokenCString(in: $0, serviceName: target) }
+                    let inRawToken = checkRawToo && rawData != nil && Self.containsDaemonServiceTokenCString(in: rawData!, serviceName: target)
+                    if inSliceToken || inRawToken || symbolSet.contains(target) {
+                        textStrings.append(target)
+                    }
+                } else if caseInsensitiveFwKeys.contains(target) && target != SignatureCatalog.targetDylibName {
+                    let inSliceFw = inspectableBuffers.contains { Self.containsStandaloneFrameworkPathCString(in: $0, frameworkPattern: target) }
+                    let inRawFw = checkRawToo && rawData != nil && Self.containsStandaloneFrameworkPathCString(in: rawData!, frameworkPattern: target)
+                    if inSliceFw || inRawFw || symbolSet.contains(target) {
                         textStrings.append(target)
                     }
                 } else {
@@ -255,8 +274,11 @@ public final class MachOScanner: @unchecked Sendable {
             }
 
             // Surface dynamically loaded framework paths (`dlopen` / `CFBundleLoadExecutable` / `NSBundle`) and
-            // Objective-C runtime class/selector resolution (`NSClassFromString`, `objc_getClass`, `NSSelectorFromString`, `sel_registerName`)
+            // Objective-C runtime class/selector resolution (`NSClassFromString`, `objc_getClass`, `dlsym` `OBJC_CLASS_$_*`, `NSSelectorFromString`, `sel_registerName`)
             // so `ExpandedThreatCatalog` evaluators cannot be bypassed by avoiding static `LC_LOAD_DYLIB` / `LC_SYMTAB` imports.
+            let hasBundleLoadSelector = symbols.contains { sym in
+                sym == "load" || sym == "loadAndReturnError:" || sym == "classNamed:" || sym == "principalClass"
+            }
             let hasDynamicLibraryLoader = symbols.contains { sym in
                 let clean = sym.hasPrefix("_") ? String(sym.dropFirst()) : sym
                 return clean == "dlopen"
@@ -264,16 +286,19 @@ public final class MachOScanner: @unchecked Sendable {
                     || clean == "CFBundleLoadExecutableAndReturnError"
                     || sym == "bundleWithPath:" || sym == "bundleWithURL:"
                     || sym.contains("bundleWithPath:") || sym.contains("bundleWithURL:")
+                    || (hasBundleLoadSelector && (sym == "initWithPath:" || sym == "initWithURL:" || sym.contains("initWithPath:") || sym.contains("initWithURL:")))
             }
             if hasDynamicLibraryLoader {
                 let dynamicFrameworks = [
                     IOCTokenArmor.tPhotoLibFw,
                     IOCTokenArmor.tAssetsLibFw,
-                    IOCTokenArmor.tAccSetupFw
+                    IOCTokenArmor.tAccSetupFw,
+                    IOCTokenArmor.tMobileBackupFw,
+                    IOCTokenArmor.tTCCPrivFw
                 ]
                 for fw in dynamicFrameworks {
-                    let matchedInSlice = inspectableBuffers.contains { Self.containsFrameworkPathCString(in: $0, frameworkName: fw) }
-                    let matchedInRaw = checkRawToo && rawData != nil && Self.containsFrameworkPathCString(in: rawData!, frameworkName: fw)
+                    let matchedInSlice = inspectableBuffers.contains { Self.containsStandaloneFrameworkPathCString(in: $0, frameworkPattern: fw) }
+                    let matchedInRaw = checkRawToo && rawData != nil && Self.containsStandaloneFrameworkPathCString(in: rawData!, frameworkPattern: fw)
                     if (matchedInSlice || matchedInRaw), dylibSet.insert(fw).inserted {
                         linkedDylibs.append(fw)
                     }
@@ -289,16 +314,33 @@ public final class MachOScanner: @unchecked Sendable {
                     || clean == "objc_getMetaClass"
                     || sym == "classNamed:" || sym.contains("classNamed:")
             }
-            if hasObjCClassResolver {
+            let hasDynamicSymbolResolver = symbols.contains { sym in
+                let clean = sym.hasPrefix("_") ? String(sym.dropFirst()) : sym
+                return clean == "dlsym"
+                    || sym.contains("dlsym")
+                    || clean == "CFBundleGetFunctionPointerForName"
+                    || clean == "CFBundleGetFunctionPointersForNames"
+                    || clean == "CFBundleGetDataPointerForName"
+            }
+            if hasObjCClassResolver || hasDynamicSymbolResolver {
                 let dynamicClasses = [
                     IOCTokenArmor.tPLPhotoLib,
                     IOCTokenArmor.tASAccSess,
-                    IOCTokenArmor.tUIPasteboard
+                    IOCTokenArmor.tUIPasteboard,
+                    IOCTokenArmor.tMBManager
                 ]
                 for cls in dynamicClasses {
                     let needle = Data(cls.utf8)
-                    let matchedInSlice = inspectableBuffers.contains { Self.containsExactCStringSymbol(in: $0, symbolUTF8: needle) }
-                    let matchedInRaw = checkRawToo && rawData != nil && Self.containsExactCStringSymbol(in: rawData!, symbolUTF8: needle)
+                    let allowPlainClassName = hasObjCClassResolver
+                    let matchedInSlice = inspectableBuffers.contains {
+                        Self.containsExactCStringSymbol(in: $0, symbolUTF8: needle, allowPlainSymbol: allowPlainClassName, allowObjCClassABIPrefix: true)
+                    }
+                    let matchedInRaw = checkRawToo && rawData != nil && Self.containsExactCStringSymbol(
+                        in: rawData!,
+                        symbolUTF8: needle,
+                        allowPlainSymbol: allowPlainClassName,
+                        allowObjCClassABIPrefix: true
+                    )
                     if (matchedInSlice || matchedInRaw), symbolSet.insert(cls).inserted {
                         symbols.append(cls)
                     }
@@ -390,10 +432,8 @@ public final class MachOScanner: @unchecked Sendable {
         let sortedDylibRules = SignatureCatalog.standaloneExploitDylibRules.sorted { $0.key < $1.key }
         if !details.isFairPlayEncrypted || details.hasUnencryptedSegments || context.installChannel != .appStore || context.disqualifyAppStoreExemption {
             for dylib in details.linkedDylibs {
-                let lowerDylib = dylib.lowercased()
                 for (pattern, rule) in sortedDylibRules {
-                    let lowerPat = pattern.lowercased()
-                    if lowerDylib.contains(lowerPat) || lowerDylib.hasSuffix(lowerPat) {
+                    if Self.matchesStandaloneFrameworkPath(dylib, frameworkPattern: pattern) {
                         standaloneDylibMatches.append((rule: rule, dylib: dylib))
                     }
                 }
@@ -406,16 +446,26 @@ public final class MachOScanner: @unchecked Sendable {
         var dynamicPathEnumMatches: [String] = []
         if hasInspectableCodeOrStrings {
             for sym in details.symbols {
-                let cleanSym = sym.hasPrefix("_") ? String(sym.dropFirst()) : sym
+                let cleanSym = Self.stripSymbolAndObjCClassPrefix(sym)
                 if let rule = SignatureCatalog.standaloneExploitSymbolRules[cleanSym] ?? SignatureCatalog.standaloneExploitSymbolRules[sym] {
-                    standaloneSymbolMatches.append((rule: rule, symbol: sym))
+                    if !standaloneSymbolMatches.contains(where: { $0.rule.pattern == rule.pattern }) {
+                        standaloneSymbolMatches.append((rule: rule, symbol: sym))
+                    }
                 }
             }
 
             let sortedStringRules = SignatureCatalog.standaloneExploitStringRules.sorted { $0.key < $1.key }
             for str in details.textStrings {
                 for (pattern, rule) in sortedStringRules {
-                    if str.contains(pattern) {
+                    let matched: Bool
+                    if str == pattern {
+                        matched = true
+                    } else if pattern == IOCTokenArmor.tTCCDaemon && str == IOCTokenArmor.tTCCDaemonSys {
+                        matched = false
+                    } else {
+                        matched = str.contains(pattern)
+                    }
+                    if matched && !standaloneStringMatches.contains(where: { $0.rule.pattern == rule.pattern }) {
                         standaloneStringMatches.append((rule: rule, pattern: pattern))
                     }
                 }
@@ -425,9 +475,8 @@ public final class MachOScanner: @unchecked Sendable {
             // and private symbols resolved via dlsym(RTLD_DEFAULT, name) / CFBundleGetFunctionPointerForName C-strings.
             if hasLibraryLoaderImport {
                 for str in details.textStrings {
-                    let lowerStr = str.lowercased()
                     for (pattern, rule) in sortedDylibRules {
-                        if lowerStr.contains(pattern.lowercased()),
+                        if (str.caseInsensitiveCompare(pattern) == .orderedSame || Self.matchesStandaloneFrameworkPath(str, frameworkPattern: pattern)),
                            !standaloneDylibMatches.contains(where: { $0.rule.pattern == rule.pattern }),
                            !standaloneCStringMatches.contains(where: { $0.rule.pattern == rule.pattern }) {
                             standaloneCStringMatches.append((rule: rule, pattern: pattern))
@@ -439,15 +488,16 @@ public final class MachOScanner: @unchecked Sendable {
                 let sortedSymbolRules = SignatureCatalog.standaloneExploitSymbolRules.sorted { $0.key < $1.key }
                 let sortedPathEnumRules = SignatureCatalog.pathEnumerationSymbols.sorted { $0.key < $1.key }
                 for str in details.textStrings {
+                    let cleanStr = Self.stripSymbolAndObjCClassPrefix(str)
                     for (symKey, rule) in sortedSymbolRules {
-                        if str.contains(symKey),
+                        if (str == symKey || cleanStr == symKey),
                            !standaloneSymbolMatches.contains(where: { $0.rule.pattern == rule.pattern }),
                            !standaloneCStringMatches.contains(where: { $0.rule.pattern == rule.pattern }) {
                             standaloneCStringMatches.append((rule: rule, pattern: symKey))
                         }
                     }
                     for (symKey, rule) in sortedPathEnumRules {
-                        if str.contains(symKey), !dynamicPathEnumMatches.contains(rule.pattern) {
+                        if (str == symKey || cleanStr == symKey), !dynamicPathEnumMatches.contains(rule.pattern) {
                             dynamicPathEnumMatches.append(rule.pattern)
                         }
                     }
@@ -825,6 +875,222 @@ public final class MachOScanner: @unchecked Sendable {
         return try scan(binaryData: data, context: context)
     }
 
+    internal static func stripSymbolAndObjCClassPrefix(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Extract Objective-C class name from method/category symbols: `_?[-+][ClassName selector]` or `_?[-+][ClassName(Cat) selector]`
+        let methodBody: Substring?
+        if s.hasPrefix("-[") || s.hasPrefix("+[") {
+            methodBody = s.dropFirst(2)
+        } else if s.hasPrefix("_-[") || s.hasPrefix("_+[") {
+            methodBody = s.dropFirst(3)
+        } else {
+            methodBody = nil
+        }
+        if let body = methodBody, body.hasSuffix("]") {
+            if let delimIdx = body.firstIndex(where: { $0 == " " || $0 == "(" }) {
+                let cls = String(body[..<delimIdx])
+                if !cls.isEmpty {
+                    return cls
+                }
+            }
+        }
+        for ivarPrefix in ["_OBJC_IVAR_$_", "OBJC_IVAR_$_"] where s.hasPrefix(ivarPrefix) {
+            let rest = s.dropFirst(ivarPrefix.count)
+            if let dotIdx = rest.firstIndex(of: ".") {
+                let cls = String(rest[..<dotIdx])
+                if !cls.isEmpty {
+                    return cls
+                }
+            }
+            return String(rest)
+        }
+        if s.hasPrefix("_OBJC_CLASS_$_") {
+            return String(s.dropFirst("_OBJC_CLASS_$_".count))
+        }
+        if s.hasPrefix("OBJC_CLASS_$_") {
+            return String(s.dropFirst("OBJC_CLASS_$_".count))
+        }
+        if s.hasPrefix("_OBJC_METACLASS_$_") {
+            return String(s.dropFirst("_OBJC_METACLASS_$_".count))
+        }
+        if s.hasPrefix("OBJC_METACLASS_$_") {
+            return String(s.dropFirst("OBJC_METACLASS_$_".count))
+        }
+        if s.hasPrefix("_") {
+            s = String(s.dropFirst())
+        }
+        return s
+    }
+
+    /// Matches a linked dylib or framework path against `frameworkPattern` on normalized `/` path-component boundaries,
+    /// exempting genuine bundle-local `@rpath/`, `@executable_path/`, and `@loader_path/` references while catching
+    /// `//`, `/./`, `dir/..`, and `@rpath/../../System/Library/PrivateFrameworks/...` traversal evasions.
+    internal static func matchesStandaloneFrameworkPath(_ candidate: String, frameworkPattern: String) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let lowerPat = frameworkPattern.lowercased()
+        guard !lower.isEmpty, !lowerPat.isEmpty else { return false }
+
+        let patComps = lowerPat.split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+            .filter { $0 != "." }
+        guard !patComps.isEmpty else { return false }
+
+        let rawComps = lower.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !rawComps.isEmpty else { return false }
+
+        let loaderMacros: Set<String> = ["@rpath", "@executable_path", "@loader_path"]
+        let leadingMacro: String? = loaderMacros.contains(rawComps[0]) ? rawComps[0] : nil
+        let bodySlice = leadingMacro != nil ? Array(rawComps.dropFirst()) : rawComps
+
+        var stack: [String] = []
+        for comp in bodySlice {
+            if comp.isEmpty || comp == "." {
+                continue
+            }
+            if comp == ".." {
+                if !stack.isEmpty {
+                    stack.removeLast()
+                }
+            } else {
+                stack.append(comp)
+            }
+        }
+        guard stack.count >= patComps.count else { return false }
+
+        // Contiguous component subsequence match (`patComps` inside `stack`)
+        let maxStart = stack.count - patComps.count
+        for startIdx in 0...maxStart {
+            var allMatch = true
+            for k in 0..<patComps.count where stack[startIdx + k] != patComps[k] {
+                allMatch = false
+                break
+            }
+            if allMatch {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func containsStandaloneFrameworkPathCString(in rawInput: Data, frameworkPattern: String) -> Bool {
+        let lowerPat = frameworkPattern.lowercased()
+        guard !lowerPat.isEmpty, rawInput.count >= lowerPat.utf8.count else { return false }
+        let maxPathLen = Int(PATH_MAX)
+        return rawInput.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            let n = raw.count
+            var i = 0
+            while i < n {
+                while i < n && base[i] == 0 { i += 1 }
+                if i >= n { break }
+                let start = i
+                var hasSpaceOrCtrl = false
+                while i < n && base[i] != 0 {
+                    let b = base[i]
+                    if b <= 0x20 || b >= 0x7F {
+                        hasSpaceOrCtrl = true
+                    }
+                    i += 1
+                }
+                let len = i - start
+                if !hasSpaceOrCtrl && len >= lowerPat.utf8.count && len <= maxPathLen {
+                    let s = String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: len), as: UTF8.self)
+                    if matchesStandaloneFrameworkPath(s, frameworkPattern: frameworkPattern) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    /// Checks whether `rawInput` contains `serviceName` as an ASCII Mach service / plist C-string token
+    /// (avoiding English & CJK prose sentences, scanning all occurrences within a C-string, and distinguishing `com.apple.tccd` from `com.apple.tccd.system`).
+    private static func containsDaemonServiceTokenCString(in rawInput: Data, serviceName: String) -> Bool {
+        let needle = Array(serviceName.utf8)
+        let m = needle.count
+        guard m > 0, rawInput.count >= m else { return false }
+        let isIdentifierByte: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39)
+                || (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x61 && b <= 0x7A)
+                || b == 0x2E || b == 0x2D || b == 0x5F
+        }
+        return rawInput.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            let n = raw.count
+            var i = 0
+            while i < n {
+                while i < n && base[i] == 0 { i += 1 }
+                if i >= n { break }
+                let start = i
+                while i < n && base[i] != 0 {
+                    i += 1
+                }
+                let end = i
+                let len = end - start
+                if len >= m && len <= 260 {
+                    var lo = start
+                    var hi = end
+                    while lo < hi && (base[lo] == 0x20 || base[lo] == 0x09) { lo += 1 }
+                    while hi > lo && (base[hi - 1] == 0x20 || base[hi - 1] == 0x09) { hi -= 1 }
+                    let tLen = hi - lo
+                    if tLen >= m {
+                        var isPurePrintableTokenASCII = true
+                        for p in lo..<hi {
+                            let b = base[p]
+                            if b <= 0x20 || b >= 0x7F {
+                                isPurePrintableTokenASCII = false
+                                break
+                            }
+                        }
+                        if isPurePrintableTokenASCII {
+                            if tLen == m {
+                                var exact = true
+                                for k in 0..<m where base[lo + k] != needle[k] {
+                                    exact = false
+                                    break
+                                }
+                                if exact { return true }
+                            } else {
+                                let lastPos = hi - m
+                                var pos = lo
+                                while pos <= lastPos {
+                                    var hit = true
+                                    for k in 0..<m where base[pos + k] != needle[k] {
+                                        hit = false
+                                        break
+                                    }
+                                    if hit {
+                                        let beforeOK = (pos == lo) || !isIdentifierByte(base[pos - 1])
+                                        let hasPlistSuffix: Bool = {
+                                            let after = pos + m
+                                            guard after + 6 <= hi else { return false }
+                                            let plistLower: [UInt8] = [0x2E, 0x70, 0x6C, 0x69, 0x73, 0x74] // ".plist"
+                                            for pIdx in 0..<6 {
+                                                var ch = base[after + pIdx]
+                                                if ch >= 0x41 && ch <= 0x5A { ch &+= 0x20 }
+                                                if ch != plistLower[pIdx] { return false }
+                                            }
+                                            return (after + 6 == hi) || !isIdentifierByte(base[after + 6])
+                                        }()
+                                        let afterOK = (pos + m == hi) || !isIdentifierByte(base[pos + m]) || hasPlistSuffix
+                                        if beforeOK && afterOK {
+                                            return true
+                                        }
+                                    }
+                                    pos += 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return false
+        }
+    }
+
     /// Checks whether `data` contains a NUL-terminated filesystem/bundle path C-string (`<= 260` bytes, no spaces/newlines)
     /// referencing `frameworkName` case-insensitively (e.g. `/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices`),
     /// avoiding false positives on human-readable prose sentences.
@@ -886,11 +1152,38 @@ public final class MachOScanner: @unchecked Sendable {
         }
     }
 
-    /// Checks whether `data` contains `symbolUTF8` as a NUL-terminated C-string (`(^|\0)_?<symbol>\0`),
+    /// Checks whether `data` contains `symbolUTF8` as a NUL-terminated C-string (`(^|\0)_?<symbol>\0` or `(^|\0)_?OBJC_(META)?CLASS_$_<symbol>\0`),
     /// avoiding false positives on prose sentences mentioning a symbol name in parentheses or messages.
-    private static func containsExactCStringSymbol(in rawInput: Data, symbolUTF8: Data) -> Bool {
+    private static func containsExactCStringSymbol(
+        in rawInput: Data,
+        symbolUTF8: Data,
+        allowPlainSymbol: Bool = true,
+        allowObjCClassABIPrefix: Bool = true
+    ) -> Bool {
         guard !symbolUTF8.isEmpty, rawInput.count >= symbolUTF8.count else { return false }
         let data = rawInput.startIndex == 0 ? rawInput : Data(rawInput)
+        let objcClassPfx: [UInt8] = Array("OBJC_CLASS_$_".utf8)
+        let objcMetaPfx: [UInt8] = Array("OBJC_METACLASS_$_".utf8)
+
+        func matchesOptionalUnderscoreBoundary(at p: Int) -> Bool {
+            if p == 0 || data[p - 1] == 0x00 {
+                return true
+            }
+            if data[p - 1] == 0x5F && (p - 1 == 0 || data[p - 2] == 0x00) {
+                return true
+            }
+            return false
+        }
+
+        func hasExactPrefix(_ pfx: [UInt8], endingAt endPos: Int) -> Bool {
+            guard endPos >= pfx.count else { return false }
+            let startPos = endPos - pfx.count
+            for k in 0..<pfx.count where data[startPos + k] != pfx[k] {
+                return false
+            }
+            return matchesOptionalUnderscoreBoundary(at: startPos)
+        }
+
         var searchStart = 0
         while searchStart <= data.count - symbolUTF8.count {
             guard let found = data.range(of: symbolUTF8, options: [], in: searchStart..<data.count) else {
@@ -899,16 +1192,13 @@ public final class MachOScanner: @unchecked Sendable {
             let idx = found.lowerBound
             let endIdx = found.upperBound
             let validEnd = (endIdx == data.count) || (data[endIdx] == 0x00)
-            let validStart: Bool
-            if idx == 0 || data[idx - 1] == 0x00 {
-                validStart = true
-            } else if data[idx - 1] == 0x5F && (idx - 1 == 0 || data[idx - 2] == 0x00) {
-                validStart = true
-            } else {
-                validStart = false
-            }
-            if validStart && validEnd {
-                return true
+            if validEnd {
+                if allowPlainSymbol && matchesOptionalUnderscoreBoundary(at: idx) {
+                    return true
+                }
+                if allowObjCClassABIPrefix && (hasExactPrefix(objcClassPfx, endingAt: idx) || hasExactPrefix(objcMetaPfx, endingAt: idx)) {
+                    return true
+                }
             }
             searchStart = idx + 1
         }

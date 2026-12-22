@@ -125,6 +125,18 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
         md += "| **Safe (安全合规)** | 🟢 | `\(safeCount)` | `\(safePct)` | 无 App Group 共享权限或经完整静态扫描未发现可疑特征的合规应用 |\n"
         md += "| **Total / 总计扫描** | 🛡️ | `\(session.totalApps)` | `100.0%` | 全部分发渠道扫描应用汇总 |\n\n"
 
+        if let fw = session.firmwarePosture {
+            md += "## 📡 Firmware CVE Exposure Radar / 固件漏洞暴露雷达\n\n"
+            md += "- **Target OS**: \(codeSpan(fw.osVersion.displayString))\n"
+            md += "- **Firmware Posture**: `\(fw.overallRiskTier.rawValue)` (`\(fw.exposedCount)` / `\(fw.totalEvaluated)` exposed)\n\n"
+            for vuln in fw.exposedVulnerabilities {
+                md += "- ⚠️ `\(vuln.cveId.rawValue)` — \(markdownInline(vuln.name)) (`\(vuln.severity.rawValue)`)\n"
+            }
+            if !fw.exposedVulnerabilities.isEmpty {
+                md += "\n"
+            }
+        }
+
         // 5. Categorized Findings
         md += "## 🔍 Detailed Audit Findings / 详细审计发现\n\n"
 
@@ -220,6 +232,16 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
         text += String(format: "  - [=] Total Scanned (总计):   %4d (100.0%%)\n", session.totalApps)
         text += "\(divider)\n\n"
 
+        if let fw = session.firmwarePosture {
+            text += "FIRMWARE CVE POSTURE:\n"
+            text += "  * Target OS:       \(plain(fw.osVersion.displayString))\n"
+            text += "  * Posture:         \(fw.overallRiskTier.rawValue) (\(fw.exposedCount)/\(fw.totalEvaluated) exposed)\n"
+            for vuln in fw.exposedVulnerabilities {
+                text += "  * [EXPOSED] \(vuln.cveId.rawValue): \(plain(vuln.name))\n"
+            }
+            text += "\(divider)\n\n"
+        }
+
         // 4. Findings List
         text += "DETAILED FINDINGS:\n"
         if session.findings.isEmpty {
@@ -233,7 +255,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
                 text += "\(subDivider)\n"
                 text += "  * Version:         \(plain(finding.version))\n"
                 text += "  * Team ID:         \(finding.teamId.map(plain) ?? "None (Ad-hoc / Unsigned)")\n"
-                text += "  * Install Channel: \(finding.installChannel.localizedNameZh)\n"
+                text += "  * Install Channel: \(WQLocale.pick(en: finding.installChannel.localizedNameEn, zh: finding.installChannel.localizedNameZh))\n"
                 text += "  * Bundle Path:     \(plain(finding.bundlePath))\n"
                 text += "  * Executable Path: \(finding.executablePath.map(plain) ?? "N/A")\n"
                 text += "  * DRM Status:      \(finding.evidence.isFairPlayEncrypted ? "FairPlay Encrypted (cryptid: 1)" : "Unencrypted Mach-O (cryptid: 0)")\n"
@@ -265,7 +287,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
                     text += "      - Escaping Links:  \(finding.evidence.escapingSymlinks.map(plain).joined(separator: ", "))\n"
                 }
                 text += "      - Dynamic Loading: \(finding.evidence.dynamicLoadingPresent ? "Present (dlopen/dlsym)" : "None")\n"
-                text += "      - Path Enum:       \(finding.evidence.pathEnumerationPresent ? "Present (fsgetpath)" : "None")\n"
+                text += "      - Path Enum:       \(finding.evidence.pathEnumerationPresent ? "Present (\(IOCTokenArmor.tFsgetpath))" : "None")\n"
 
                 // Remediation Guidance
                 let (enGuidance, zhGuidance) = bilingualRemediation(for: finding)
@@ -362,7 +384,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
             s += "- **Bundle Identifier / 标识符**: \(safeBid)\n"
             s += "- **Version / 版本**: \(codeSpan(finding.version))\n"
             s += "- **Signing Team ID / 开发者团队**: \(codeSpan(finding.teamId ?? "None (Ad-hoc / Unsigned)"))\n"
-            s += "- **Install Channel / 分发渠道**: \(finding.installChannel.localizedNameZh)\n"
+            s += "- **Install Channel / 分发渠道**: \(WQLocale.pick(en: finding.installChannel.localizedNameEn, zh: finding.installChannel.localizedNameZh))\n"
             s += "- **Executable Path / 可执行文件路径**: \(codeSpan(finding.executablePath ?? "N/A"))\n"
             s += "- **Bundle Path / 安装包路径**: \(codeSpan(finding.bundlePath))\n"
             s += "- **FairPlay DRM / 加密状态**: \(finding.evidence.isFairPlayEncrypted ? "🔒 FairPlay Encrypted (cryptid: 1)" : "🔓 Unencrypted Mach-O (cryptid: 0)")\n"
@@ -396,7 +418,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
             s += "- **Entitled App Groups / 共享群组**: \(groups)\n"
             s += "- **Escaping Symlinks (S_ISLNK) / 异常逃逸符号链接**: \(symlinks)\n"
             s += "- **Dynamic Resolution (`dlopen`/`dlsym`) / 动态加载**: \(finding.evidence.dynamicLoadingPresent ? "⚠️ Detected" : "Clean")\n"
-            s += "- **Path Enumeration (`fsgetpath`) / 路径遍历**: \(finding.evidence.pathEnumerationPresent ? "⚠️ Detected" : "Clean")\n\n"
+            s += "- **Path Enumeration (`\(IOCTokenArmor.tFsgetpath)`) / 路径遍历**: \(finding.evidence.pathEnumerationPresent ? "⚠️ Detected" : "Clean")\n\n"
 
             // Bilingual Remediation Guidance
             let (enGuidance, zhGuidance) = bilingualRemediation(for: finding)

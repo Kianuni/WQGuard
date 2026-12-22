@@ -13,6 +13,7 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
     public let systemVersion: String?
     public let scanDuration: TimeInterval?
     public let engineVersion: String
+    public let firmwarePosture: FirmwarePostureReport?
 
     public var totalScanned: Int { totalApps }
     public var totalAppsScanned: Int { totalApps }
@@ -42,7 +43,8 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         findings: [ScanFinding],
         systemVersion: String? = nil,
         scanDuration: TimeInterval? = nil,
-        engineVersion: String = "1.0.0"
+        engineVersion: String = "1.0.0",
+        firmwarePosture: FirmwarePostureReport? = nil
     ) {
         let resolvedId = id
         self.id = resolvedId
@@ -75,6 +77,7 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         self.systemVersion = systemVersion
         self.scanDuration = scanDuration
         self.engineVersion = engineVersion
+        self.firmwarePosture = firmwarePosture
     }
 
     public init(
@@ -89,7 +92,8 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         findings: [ScanFinding],
         systemVersion: String? = nil,
         scanDuration: TimeInterval? = nil,
-        engineVersion: String = "1.0.0"
+        engineVersion: String = "1.0.0",
+        firmwarePosture: FirmwarePostureReport? = nil
     ) {
         let resolvedId = id
         self.id = resolvedId
@@ -117,6 +121,7 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         self.systemVersion = systemVersion
         self.scanDuration = scanDuration
         self.engineVersion = engineVersion
+        self.firmwarePosture = firmwarePosture
     }
 
     enum CodingKeys: String, CodingKey {
@@ -132,6 +137,7 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         case systemVersion
         case scanDuration
         case engineVersion
+        case firmwarePosture
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,16 +149,63 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         self.sessionId = decodedSessionId ?? resolvedId.uuidString
         self.timestamp = try container.decode(Date.self, forKey: .timestamp)
         self.targetPath = try container.decodeIfPresent(String.self, forKey: .targetPath)
+        let decodedFindings = try container.decode([ScanFinding].self, forKey: .findings)
+        self.findings = decodedFindings
+
+        let decodedBreakdown = try container.decode([RiskTier: Int].self, forKey: .riskBreakdown)
+        var findingsCounts: [RiskTier: Int] = [.highRisk: 0, .caution: 0, .knownTool: 0, .safe: 0]
+        for f in decodedFindings {
+            findingsCounts[f.riskTier, default: 0] += 1
+        }
+        var reconciledBreakdown: [RiskTier: Int] = [:]
+        for tier in [RiskTier.highRisk, .caution, .knownTool, .safe] {
+            reconciledBreakdown[tier] = max(decodedBreakdown[tier] ?? 0, findingsCounts[tier] ?? 0, 0)
+        }
+        self.riskBreakdown = reconciledBreakdown
+
         let total = try container.decodeIfPresent(Int.self, forKey: .totalApps)
             ?? container.decodeIfPresent(Int.self, forKey: .totalScanned)
             ?? 0
-        self.totalApps = total
-        self.riskBreakdown = try container.decode([RiskTier: Int].self, forKey: .riskBreakdown)
-        self.overallPosture = try container.decodeIfPresent(RiskTier.self, forKey: .overallPosture) ?? .safe
-        self.findings = try container.decode([ScanFinding].self, forKey: .findings)
+        let sumBreakdown = reconciledBreakdown.values.reduce(0) { acc, val in
+            let (sum, overflow) = acc.addingReportingOverflow(val)
+            return overflow ? Int.max : sum
+        }
+        self.totalApps = max(total, decodedFindings.count, sumBreakdown, 0)
+
+        let derivedPosture: RiskTier
+        if reconciledBreakdown[.highRisk, default: 0] > 0 {
+            derivedPosture = .highRisk
+        } else if reconciledBreakdown[.caution, default: 0] > 0 {
+            derivedPosture = .caution
+        } else if reconciledBreakdown[.knownTool, default: 0] > 0 {
+            derivedPosture = .knownTool
+        } else {
+            derivedPosture = .safe
+        }
+        let decodedPosture = try container.decodeIfPresent(RiskTier.self, forKey: .overallPosture)
+        func postureSeverityRank(_ t: RiskTier) -> Int {
+            switch t {
+            case .safe: return 0
+            case .knownTool: return 1
+            case .caution: return 2
+            case .highRisk: return 3
+            }
+        }
+        if let dp = decodedPosture, postureSeverityRank(dp) > postureSeverityRank(derivedPosture) {
+            self.overallPosture = dp
+        } else {
+            self.overallPosture = derivedPosture
+        }
+
         self.systemVersion = try container.decodeIfPresent(String.self, forKey: .systemVersion)
-        self.scanDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .scanDuration)
+        let rawDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .scanDuration)
+        if let dur = rawDuration, dur.isFinite, dur >= 0 {
+            self.scanDuration = dur
+        } else {
+            self.scanDuration = nil
+        }
         self.engineVersion = try container.decodeIfPresent(String.self, forKey: .engineVersion) ?? "1.0.0"
+        self.firmwarePosture = try container.decodeIfPresent(FirmwarePostureReport.self, forKey: .firmwarePosture)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -167,7 +220,10 @@ public struct ScanSession: Identifiable, Codable, Sendable, Equatable {
         try container.encode(overallPosture, forKey: .overallPosture)
         try container.encode(findings, forKey: .findings)
         try container.encodeIfPresent(systemVersion, forKey: .systemVersion)
-        try container.encodeIfPresent(scanDuration, forKey: .scanDuration)
+        if let dur = scanDuration, dur.isFinite, dur >= 0 {
+            try container.encode(dur, forKey: .scanDuration)
+        }
         try container.encode(engineVersion, forKey: .engineVersion)
+        try container.encodeIfPresent(firmwarePosture, forKey: .firmwarePosture)
     }
 }

@@ -103,6 +103,7 @@ public final class NativeZIPArchiveReader: @unchecked Sendable {
     private let maxTotalUncompressedBytes: Int
     private let quotaLock = NSLock()
     private var cumulativeExtractedBytes: Int = 0
+    private var cumulativeSQLiteInspectedBytes: Int = 0
     
     public init(
         data: Data,
@@ -1099,9 +1100,170 @@ public final class NativeZIPArchiveReader: @unchecked Sendable {
             throw IPAPackageScannerError.unsupportedCompressionMethod(entry.compressionMethod)
         }
     }
+
+    /// Streams or extracts a SQLite/WAL/Journal archive entry to detect CVE-2026-145459 / BookRestore SQLite payloads
+    /// without allocating large buffers for >32 MB databases and failing closed on corrupt streams or CRC mismatches.
+    internal func scanSQLiteEntry(
+        entry: ZIPArchiveEntry,
+        location: String,
+        forceManifestSchemaPresent: Bool,
+        forceBookRestoreSchema: ExpandedThreatCatalog.BookRestoreSchemaKind = .none
+    ) throws -> (indicators: [ThreatIndicator], hasManifestSchema: Bool, bookRestoreSchemaKind: ExpandedThreatCatalog.BookRestoreSchemaKind, isSQLiteMagic: Bool) {
+        if entry.isDirectory || entry.uncompressedSize < 28 {
+            return ([], false, .none, false)
+        }
+        let prefix = try peekPrefix(entry: entry, maxBytes: 16)
+        guard ExpandedThreatCatalog.isSQLiteOrJournalHeader(prefix, fileSize: entry.uncompressedSize) else {
+            return ([], false, .none, false)
+        }
+        if entry.uncompressedSize <= ExpandedThreatCatalog.maxFullInMemorySQLiteBytes {
+            let fullData = try extract(entry: entry, useSQLiteQuota: true)
+            let res = ExpandedThreatCatalog.evaluateSQLitePayloadWithContext(
+                data: fullData,
+                location: location,
+                forceManifestSchemaPresent: forceManifestSchemaPresent,
+                forceBookRestoreSchema: forceBookRestoreSchema,
+                isEmbeddedInAppOrContainer: true
+            )
+            return (res.indicators, res.hasManifestSchema, res.bookRestoreSchemaKind, true)
+        }
+
+        // Stream-inflate oversized SQLite entry (>32 MB) in 256 KB sliding windows (8 KB overlap)
+        let validated = try validateLocalHeader(for: entry, upperBound: data.count)
+        let rawCompressed = data[validated.dataStart..<validated.dataEnd]
+        var found: [ThreatIndicator] = []
+        var seenSigs: Set<String> = []
+        var manifestSeen = forceManifestSchemaPresent
+        var bookRestoreSchemaSeen = forceBookRestoreSchema
+        var bookRestoreTargetsSeen = ExpandedThreatCatalog.BookRestoreStreamingTargets()
+        var sawPrivilegedDomainAcrossWindows = false
+        var pendingPreCommentPrefix: String? = nil
+        var pendingCommentBytesElapsed = 0
+        var header100: Data? = nil
+
+        let alignedStep = 262_144 // Exact multiple of every SQLite pageSize (512 .. 65,536)
+        let overlap = 8192
+
+        func processAlignedChunk(_ alignedChunk: Data, chunkOffset: Int, prevTail: Data) {
+            if chunkOffset == 0 && header100 == nil && alignedChunk.count >= 16 {
+                header100 = Data(alignedChunk.prefix(min(100, alignedChunk.count)))
+            }
+            let res = ExpandedThreatCatalog.evaluateSQLiteAlignedStreamWindow(
+                alignedChunk: alignedChunk,
+                chunkFileOffset: chunkOffset,
+                overlapPrefix: prevTail,
+                header100: header100,
+                location: location,
+                manifestContextSeen: &manifestSeen,
+                bookRestoreSchemaSeen: &bookRestoreSchemaSeen,
+                bookRestoreTargetsSeen: &bookRestoreTargetsSeen,
+                sawPrivilegedDomainAcrossChunks: &sawPrivilegedDomainAcrossWindows,
+                pendingCommentPrefix: &pendingPreCommentPrefix,
+                pendingCommentElapsedBytes: &pendingCommentBytesElapsed,
+                isEmbeddedInAppOrContainer: true
+            )
+            for ind in res where seenSigs.insert(ind.signature).inserted {
+                found.append(ind)
+            }
+        }
+
+        switch entry.compressionMethod {
+        case 0:
+            guard rawCompressed.count == entry.uncompressedSize else {
+                throw IPAPackageScannerError.corruptHeader("STORE size mismatch on '\(entry.path)'")
+            }
+            if entry.crc32 != 0 && Self.computeCRC32(rawCompressed) != entry.crc32 {
+                throw IPAPackageScannerError.corruptHeader("CRC32 checksum mismatch for '\(entry.path)'")
+            }
+            try recordSQLiteInspectedBytes(rawCompressed.count)
+            var cursor = 0
+            var prevTail = Data()
+            while cursor < rawCompressed.count && found.isEmpty {
+                let len = min(alignedStep, rawCompressed.count - cursor)
+                let start = rawCompressed.startIndex + cursor
+                let alignedChunk = Data(rawCompressed[start..<(start + len)])
+                processAlignedChunk(alignedChunk, chunkOffset: cursor, prevTail: prevTail)
+                prevTail = Data(alignedChunk.suffix(min(overlap, alignedChunk.count)))
+                cursor += len
+            }
+            return (found, manifestSeen, bookRestoreSchemaSeen, true)
+        case 8:
+            var strm = z_stream()
+            let initStatus = inflateInit2_(&strm, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+            guard initStatus == Z_OK else {
+                throw IPAPackageScannerError.decompressionFailed(initStatus)
+            }
+            defer { inflateEnd(&strm) }
+
+            var outChunk = [UInt8](repeating: 0, count: 65_536)
+            var rolling = Data()
+            rolling.reserveCapacity(alignedStep + 65_536)
+            var totalOut = 0
+            var chunkOffset = 0
+            var prevTail = Data()
+            var sawStreamEnd = false
+            var runningCRC: uLong = zlib.crc32(0, nil, 0)
+
+            try rawCompressed.withUnsafeBytes { inPtr in
+                strm.next_in = UnsafeMutablePointer(mutating: inPtr.bindMemory(to: Bytef.self).baseAddress)
+                strm.avail_in = uInt(rawCompressed.count)
+                var done = false
+                while !done && found.isEmpty {
+                    let status: Int32 = outChunk.withUnsafeMutableBufferPointer { buf in
+                        strm.next_out = buf.baseAddress
+                        strm.avail_out = uInt(buf.count)
+                        return inflate(&strm, Z_NO_FLUSH)
+                    }
+                    let produced = outChunk.count - Int(strm.avail_out)
+                    if produced > 0 {
+                        totalOut += produced
+                        if totalOut > entry.uncompressedSize {
+                            throw IPAPackageScannerError.quotaExceeded("Inflated SQLite entry exceeds declared size")
+                        }
+                        try recordSQLiteInspectedBytes(produced)
+                        outChunk.withUnsafeBufferPointer { buf in
+                            if let base = buf.baseAddress {
+                                runningCRC = zlib.crc32(runningCRC, base, uInt(produced))
+                            }
+                        }
+                        rolling.append(contentsOf: outChunk[0..<produced])
+                        while rolling.count >= alignedStep && found.isEmpty {
+                            let alignedChunk = Data(rolling.prefix(alignedStep))
+                            processAlignedChunk(alignedChunk, chunkOffset: chunkOffset, prevTail: prevTail)
+                            prevTail = Data(alignedChunk.suffix(overlap))
+                            rolling = Data(rolling.dropFirst(alignedStep))
+                            chunkOffset += alignedStep
+                        }
+                    }
+                    if status == Z_STREAM_END {
+                        sawStreamEnd = true
+                        done = true
+                    } else if status == Z_OK || (status == Z_BUF_ERROR && strm.avail_in == 0) {
+                        if strm.avail_in == 0 && produced == 0 { break }
+                    } else {
+                        throw IPAPackageScannerError.decompressionFailed(status)
+                    }
+                }
+            }
+            if !rolling.isEmpty && found.isEmpty {
+                processAlignedChunk(rolling, chunkOffset: chunkOffset, prevTail: prevTail)
+            }
+            if found.isEmpty {
+                guard sawStreamEnd, totalOut == entry.uncompressedSize else {
+                    throw IPAPackageScannerError.corruptHeader("Truncated DEFLATE stream or size mismatch for '\(entry.path)'")
+                }
+                if entry.crc32 != 0 && UInt32(truncatingIfNeeded: runningCRC) != entry.crc32 {
+                    throw IPAPackageScannerError.corruptHeader("CRC32 checksum mismatch for '\(entry.path)'")
+                }
+            }
+            return (found, manifestSeen, bookRestoreSchemaSeen, true)
+        default:
+            throw IPAPackageScannerError.unsupportedCompressionMethod(entry.compressionMethod)
+        }
+    }
     
     /// Extracts a single entry's uncompressed data using bounded chunked streaming inflation and CRC32 verification.
-    public func extract(entry: ZIPArchiveEntry) throws -> Data {
+    public func extract(entry: ZIPArchiveEntry, useSQLiteQuota: Bool = false) throws -> Data {
         let validated = try validateLocalHeader(for: entry, upperBound: data.count)
         if entry.isDirectory {
             return Data()
@@ -1136,7 +1298,11 @@ public final class NativeZIPArchiveReader: @unchecked Sendable {
                     zh: "条目 '\(entry.path)' CRC32 校验和不匹配"
                 ))
             }
-            try recordExtractedBytes(storeData.count)
+            if useSQLiteQuota {
+                try recordSQLiteInspectedBytes(storeData.count)
+            } else {
+                try recordExtractedBytes(storeData.count)
+            }
             return storeData
 
         case 8: // DEFLATE
@@ -1184,7 +1350,11 @@ public final class NativeZIPArchiveReader: @unchecked Sendable {
                                 zh: "ZIP 条目实际解压字节数超过声明上限 (\(entry.uncompressedSize) 字节)"
                             ))
                         }
-                        try recordExtractedBytes(produced)
+                        if useSQLiteQuota {
+                            try recordSQLiteInspectedBytes(produced)
+                        } else {
+                            try recordExtractedBytes(produced)
+                        }
                         decompressed.append(contentsOf: chunk[0..<produced])
                     }
 
@@ -1233,6 +1403,20 @@ public final class NativeZIPArchiveReader: @unchecked Sendable {
             ))
         }
         cumulativeExtractedBytes = updated
+    }
+
+    internal func recordSQLiteInspectedBytes(_ delta: Int) throws {
+        guard delta > 0 else { return }
+        quotaLock.lock()
+        defer { quotaLock.unlock() }
+        let (updated, overflow) = cumulativeSQLiteInspectedBytes.addingReportingOverflow(delta)
+        if overflow || updated > maxTotalUncompressedBytes {
+            throw IPAPackageScannerError.quotaExceeded(WQLocale.pick(
+                en: "Cumulative inflated SQLite inspection size exceeds limit (\(maxTotalUncompressedBytes) bytes)",
+                zh: "累计 SQLite 解压审查数据量超过安全上限 (\(maxTotalUncompressedBytes) 字节)"
+            ))
+        }
+        cumulativeSQLiteInspectedBytes = updated
     }
 }
 
@@ -1386,7 +1570,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
             _ makeArchiveLookup: @escaping (_ subBundleRelPath: String?) -> CSBlobParser.ArchiveBundleResourceLookup
         ) throws -> T
     ) throws -> T {
-        try withTemporarySandboxAndArchiveContextAndTruncations(ipaURL: ipaURL) { bundleURL, entries, escapingSymlinks, symlinkCollisions, _, appBundlePrefix, makeArchiveLookup in
+        try withTemporarySandboxAndArchiveContextAndTruncations(ipaURL: ipaURL) { bundleURL, entries, escapingSymlinks, symlinkCollisions, _, appBundlePrefix, makeArchiveLookup, _, _ in
             try block(bundleURL, entries, escapingSymlinks, symlinkCollisions, appBundlePrefix, makeArchiveLookup)
         }
     }
@@ -1400,7 +1584,9 @@ public final class IPAPackageScanner: @unchecked Sendable {
             _ symlinkCollisions: [String],
             _ symlinkTruncations: [String],
             _ appBundlePrefix: String,
-            _ makeArchiveLookup: @escaping (_ subBundleRelPath: String?) -> CSBlobParser.ArchiveBundleResourceLookup
+            _ makeArchiveLookup: @escaping (_ subBundleRelPath: String?) -> CSBlobParser.ArchiveBundleResourceLookup,
+            _ reader: NativeZIPArchiveReader,
+            _ unextractedSQLiteCandidates: [(entry: ZIPArchiveEntry, logicalPath: String)]
         ) throws -> T
     ) throws -> T {
         let ipaData = try Self.readBoundedRegularFileDirectNoFollow(at: ipaURL, maxBytes: 1024 * 1024 * 1024)
@@ -1511,6 +1697,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
         // and preserving ALL copies of duplicate or case-colliding entries under disambiguated sibling filenames so neither first-wins nor last-wins can hide a payload)
         var duplicateCounter = 0
         var extractedRelPaths: Set<String> = []
+        var extractedEntryOffsets: Set<Int> = []
         var archiveRegularAncestorPrefixes: Set<String> = []
         for entry in cdEntries where entry.path.hasPrefix(appBundlePrefix) {
             let rawRelative = String(entry.path.dropFirst(appBundlePrefix.count))
@@ -1577,6 +1764,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
 
                     try fileData.write(to: writeURL, options: .atomic)
                     extractedRelPaths.insert(cleanRel)
+                    extractedEntryOffsets.insert(entry.localHeaderOffset)
                     
                     if (entry.externalFileAttributes >> 16) & 0o111 != 0 {
                         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writeURL.path)
@@ -2054,7 +2242,30 @@ public final class IPAPackageScanner: @unchecked Sendable {
             )
         }
 
-        return try block(bundleURL, entries, archiveEscapingSymlinks, archiveSymlinkCollisions, archiveSymlinkTruncations, appBundlePrefix, makeArchiveLookup)
+        // Collect unextracted archive entries (outside Payload/*.app, skipped asset extensions like .png/.txt, duplicate non-extracted CD entries, or orphan local headers)
+        // for unified two-pass main-first SQLite / WAL / Journal inspection alongside extracted in-bundle files.
+        var unextractedSQLiteEntries: [(entry: ZIPArchiveEntry, logicalPath: String)] = []
+        for entry in entries where !entry.isDirectory && entry.uncompressedSize >= 28 {
+            let unixMode = (entry.externalFileAttributes >> 16) & 0o170000
+            if unixMode == 0o120000 { continue }
+            if !entry.isOrphanLocalEntry && extractedEntryOffsets.contains(entry.localHeaderOffset) {
+                continue
+            }
+            let loc = entry.isOrphanLocalEntry ? "\(entry.path) [Orphan Local Header]" : entry.path
+            unextractedSQLiteEntries.append((entry: entry, logicalPath: loc))
+        }
+
+        return try block(
+            bundleURL,
+            entries,
+            archiveEscapingSymlinks,
+            archiveSymlinkCollisions,
+            archiveSymlinkTruncations,
+            appBundlePrefix,
+            makeArchiveLookup,
+            reader,
+            unextractedSQLiteEntries
+        )
     }
 
     private static func makeArchiveBundleResourceLookup(
@@ -2203,11 +2414,15 @@ public final class IPAPackageScanner: @unchecked Sendable {
     
     /// Complete scan of a local `.ipa` package conforming to Layers 1, 2, and 4.
     public func scan(ipaURL: URL) throws -> ScanFinding {
-        try scan(ipaURL: ipaURL, customAnchorCertificates: nil)
+        try scan(ipaURL: ipaURL, customAnchorCertificates: nil, injectedAppGroups: [])
     }
 
-    internal func scan(ipaURL: URL, customAnchorCertificates: [SecCertificate]?) throws -> ScanFinding {
-        return try withTemporarySandboxAndArchiveContextAndTruncations(ipaURL: ipaURL) { (bundleURL, archiveEntries, archiveEscapingSymlinks, archiveSymlinkCollisions, archiveSymlinkTruncations, appBundlePrefix, makeArchiveLookup) in
+    internal func scan(
+        ipaURL: URL,
+        customAnchorCertificates: [SecCertificate]?,
+        injectedAppGroups: [String] = []
+    ) throws -> ScanFinding {
+        return try withTemporarySandboxAndArchiveContextAndTruncations(ipaURL: ipaURL) { (bundleURL, archiveEntries, archiveEscapingSymlinks, archiveSymlinkCollisions, archiveSymlinkTruncations, appBundlePrefix, makeArchiveLookup, archiveReader, unextractedSQLiteCandidates) in
             // 1. Parse Info.plist
             let infoPlistURL = bundleURL.appendingPathComponent("Info.plist")
             guard let plistData = try? Self.readBoundedRegularFileDirectNoFollow(at: infoPlistURL, maxBytes: 8 * 1024 * 1024),
@@ -2323,6 +2538,12 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 mainEntitlementsDict = CSBlobParser.mergeEntitlementDictionaries(mainEntitlementsDict, sliceEnts)
                 entitlementsDict = CSBlobParser.mergeEntitlementDictionaries(entitlementsDict, sliceEnts)
             }
+            for injectedGroup in injectedAppGroups {
+                let trimmedGroup = injectedGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedGroup.isEmpty && !mainAppGroups.contains(trimmedGroup) {
+                    mainAppGroups.append(trimmedGroup)
+                }
+            }
             let identityResolution = Self.resolveDistinctEntitlementIdentities(
                 fromSlices: mainSlices,
                 explicitTeamId: channelResult.teamIdentifier,
@@ -2392,11 +2613,13 @@ public final class IPAPackageScanner: @unchecked Sendable {
             let bundleResolvedPath = Self.lexicalStandardizedPath(bundleURL.resolvingSymlinksInPath().path)
             let bundleResolvedPrefix = Self.lexicalStandardizedPrefix(bundleResolvedPath)
 
+            var bundleWalkTruncated = false
             let appexURLs = Self.discoverEmbeddedExtensions(
                 in: bundleURL,
                 bundleRootResolvedPrefix: bundleResolvedPrefix,
                 escapingSymlinks: &escapingSymlinks,
-                bundleRootURL: bundleURL
+                bundleRootURL: bundleURL,
+                didTruncate: &bundleWalkTruncated
             )
             let appexPrefixes = Self.computeEmbeddedExtensionPrefixes(
                 appexURLs: appexURLs,
@@ -2478,8 +2701,14 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 in: bundleURL,
                 bundleRootResolvedPrefix: bundleResolvedPrefix,
                 escapingSymlinks: &escapingSymlinks,
-                bundleRootURL: bundleURL
+                bundleRootURL: bundleURL,
+                didTruncate: &bundleWalkTruncated
             )
+            if bundleWalkTruncated {
+                let truncInd = Self.makeBundleScanTruncatedIndicator(location: appBundlePrefix)
+                allIndicators.append(truncInd)
+                allMatchedSymbols.insert(truncInd.signature)
+            }
             for candidate in appCandidates {
                 let itemURL = candidate.logicalURL
                 let readURL = candidate.readURL
@@ -2681,6 +2910,18 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 if fwFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
                 if fwFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
             }
+
+            // 5a-2. Unified two-pass (main DBs first, WAL/Journal second) fail-closed audit across extracted in-bundle SQLite files
+            // and unextracted archive SQLite entries (including `.png`/`.txt` disguised assets, top-level ZIP entries, and orphan local headers)
+            try Self.scanUnifiedArchiveAndBundleSQLitePayloads(
+                appCandidates: appCandidates,
+                bundleURL: bundleURL,
+                locationPrefix: appBundlePrefix,
+                archiveReader: archiveReader,
+                unextractedCandidates: unextractedSQLiteCandidates,
+                allIndicators: &allIndicators,
+                allMatchedSymbols: &allMatchedSymbols
+            )
             
             // 5b. Escaping Bundle Symlinks, Archive Symlink Collisions & Expanded Local Threat Signatures (propagate all matched threat signatures into allMatchedSymbols so Trojanized bundles can never spoof WhitelistEngine)
             Self.appendEscapingSymlinkIndicators(
@@ -3628,6 +3869,19 @@ public final class IPAPackageScanner: @unchecked Sendable {
         )
     }
 
+    internal static func makeBundleScanTruncatedIndicator(location: String) -> ThreatIndicator {
+        ThreatIndicator(
+            signature: "BUNDLE_SCAN_TRUNCATED",
+            description: WQLocale.pick(
+                en: "Bundle traversal exceeded directory depth (64) or entry count (50,000) safety bounds; excessive nesting or decoy files may conceal executable or SQLite payloads.",
+                zh: "应用包目录遍历超出嵌套深度 (64 层) 或文件总数 (50,000 项) 安全上限，超深目录或大量诱饵文件可能隐藏二进制或 SQLite 恶意载荷。"
+            ),
+            category: "Malformed / Hostile Package",
+            location: location.isEmpty ? "Bundle Root" : location,
+            severity: .highRisk
+        )
+    }
+
     private struct BundleInodeKey: Hashable {
         let dev: dev_t
         let ino: ino_t
@@ -3639,7 +3893,8 @@ public final class IPAPackageScanner: @unchecked Sendable {
         in rootURL: URL,
         bundleRootResolvedPrefix: String,
         escapingSymlinks: inout [String],
-        bundleRootURL: URL
+        bundleRootURL: URL,
+        didTruncate: UnsafeMutablePointer<Bool>? = nil
     ) -> [URL] {
         var found: [URL] = []
         var seenLogicalPaths: Set<String> = []
@@ -3649,9 +3904,14 @@ public final class IPAPackageScanner: @unchecked Sendable {
             ? String(normalizedRootPrefix.dropLast())
             : normalizedRootPrefix
         var visitedCount = 0
+        let maxDepth = 64
+        let maxVisited = 50_000
 
         func walk(logicalDir: URL, physicalDir: URL, ancestorInodes: Set<BundleInodeKey>, depth: Int) {
-            guard depth <= 16, visitedCount < 20_000 else { return }
+            if depth > maxDepth || visitedCount >= maxVisited {
+                didTruncate?.pointee = true
+                return
+            }
             var dirSt = stat()
             guard lstat(physicalDir.path, &dirSt) == 0,
                   (dirSt.st_mode & S_IFMT) == S_IFDIR else { return }
@@ -3660,7 +3920,10 @@ public final class IPAPackageScanner: @unchecked Sendable {
             var nextAncestors = ancestorInodes
             nextAncestors.insert(dirInode)
 
-            guard let dp = opendir(physicalDir.path) else { return }
+            guard let dp = opendir(physicalDir.path) else {
+                didTruncate?.pointee = true
+                return
+            }
             defer { closedir(dp) }
 
             var names: [String] = []
@@ -3668,14 +3931,17 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 let name = withUnsafeBytes(of: ent.pointee.d_name) { raw -> String in
                     String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
                 }
-                if name != "." && name != ".." && !name.hasPrefix("._") {
+                if name != "." && name != ".." {
                     names.append(name)
                 }
             }
             names.sort()
 
             for name in names {
-                if visitedCount >= 20_000 { break }
+                if visitedCount >= maxVisited {
+                    didTruncate?.pointee = true
+                    break
+                }
                 visitedCount += 1
                 let childLogical = logicalDir.appendingPathComponent(name)
                 let childPhysical = physicalDir.appendingPathComponent(name)
@@ -3770,7 +4036,8 @@ public final class IPAPackageScanner: @unchecked Sendable {
         in rootURL: URL,
         bundleRootResolvedPrefix: String,
         escapingSymlinks: inout [String],
-        bundleRootURL: URL
+        bundleRootURL: URL,
+        didTruncate: UnsafeMutablePointer<Bool>? = nil
     ) -> [(logicalURL: URL, readURL: URL)] {
         var results: [(logicalURL: URL, readURL: URL)] = []
         let normalizedRootPrefix = Self.lexicalStandardizedPrefix(bundleRootResolvedPrefix)
@@ -3779,9 +4046,14 @@ public final class IPAPackageScanner: @unchecked Sendable {
             ? String(normalizedRootPrefix.dropLast())
             : normalizedRootPrefix
         var visitedCount = 0
+        let maxDepth = 64
+        let maxVisited = 50_000
 
         func walk(logicalDir: URL, physicalDir: URL, ancestorInodes: Set<BundleInodeKey>, depth: Int) {
-            guard depth <= 16, visitedCount < 20_000 else { return }
+            if depth > maxDepth || visitedCount >= maxVisited {
+                didTruncate?.pointee = true
+                return
+            }
             var dirSt = stat()
             guard lstat(physicalDir.path, &dirSt) == 0,
                   (dirSt.st_mode & S_IFMT) == S_IFDIR else { return }
@@ -3790,7 +4062,10 @@ public final class IPAPackageScanner: @unchecked Sendable {
             var nextAncestors = ancestorInodes
             nextAncestors.insert(dirInode)
 
-            guard let dp = opendir(physicalDir.path) else { return }
+            guard let dp = opendir(physicalDir.path) else {
+                didTruncate?.pointee = true
+                return
+            }
             defer { closedir(dp) }
 
             var names: [String] = []
@@ -3805,7 +4080,10 @@ public final class IPAPackageScanner: @unchecked Sendable {
             names.sort()
 
             for name in names {
-                if visitedCount >= 20_000 { break }
+                if visitedCount >= maxVisited {
+                    didTruncate?.pointee = true
+                    break
+                }
                 visitedCount += 1
                 let childLogical = logicalDir.appendingPathComponent(name)
                 let childPhysical = physicalDir.appendingPathComponent(name)
@@ -5008,6 +5286,13 @@ public final class IPAPackageScanner: @unchecked Sendable {
             entitlements: entitlementsDict,
             cryptid: (hasUnencryptedBinary || unverifiedAppStoreSig) ? 0 : mainCryptid
         ))
+        expandedIndicators.append(contentsOf: ExpandedThreatCatalog.evaluateMobileBackupAndTCCBypass(
+            linkedDylibs: (hasUnencryptedBinary || unverifiedAppStoreSig) ? dylibList : [],
+            symbols: (hasUnencryptedBinary || unverifiedAppStoreSig) ? symbolList : [],
+            textStrings: (hasUnencryptedBinary || unverifiedAppStoreSig) ? textStringList : [],
+            entitlements: entitlementsDict,
+            cryptid: (hasUnencryptedBinary || unverifiedAppStoreSig) ? 0 : mainCryptid
+        ))
         let anyMissingCS = appHasMissingCodeSignature || hasMissingCodeSignature
         let effectiveAccessoryChannel: InstallChannel = ((appHasUnencryptedBinary || hasUnencryptedBinary || anyMissingCS || codeSignatureTrust.isDisqualifiedFromAppStore) && (installChannel == .appStore || installChannel == .testFlight))
             ? .developerSideloaded
@@ -5038,5 +5323,247 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 allIndicators.append(expInd)
             }
         }
+    }
+
+    private enum UnifiedSQLiteScanItem {
+        case extractedFile(readURL: URL, cleanRel: String, fullPath: String, location: String, baseCleanRel: String?)
+        case archiveEntry(entry: ZIPArchiveEntry, cleanPath: String, location: String, baseCleanPath: String?)
+    }
+
+    internal static func scanUnifiedArchiveAndBundleSQLitePayloads(
+        appCandidates: [(logicalURL: URL, readURL: URL)],
+        bundleURL: URL,
+        locationPrefix: String,
+        archiveReader: NativeZIPArchiveReader?,
+        unextractedCandidates: [(entry: ZIPArchiveEntry, logicalPath: String)],
+        allIndicators: inout [ThreatIndicator],
+        allMatchedSymbols: inout Set<String>
+    ) throws {
+        var items: [UnifiedSQLiteScanItem] = []
+        var seenDiskKeys: Set<String> = []
+
+        for candidate in appCandidates {
+            let relPath = bundleRelativePath(of: candidate.logicalURL, in: bundleURL)
+            let dedupeKey = "\(candidate.readURL.path)\u{0}\(relPath)"
+            guard seenDiskKeys.insert(dedupeKey).inserted else { continue }
+            guard let (pfx, fsz) = readPrefixBytesAndSize(of: candidate.readURL, maxBytes: 16),
+                  ExpandedThreatCatalog.isSQLiteOrJournalHeader(pfx, fileSize: fsz) else {
+                continue
+            }
+            let cleanRel = stripDisambiguatedDuplicateSuffix(from: relPath)
+            let fullPath = locationPrefix.isEmpty ? cleanRel : (locationPrefix + cleanRel)
+            let location = locationPrefix.isEmpty ? relPath : (locationPrefix + relPath)
+            let baseClean = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(cleanRel)
+            items.append(.extractedFile(
+                readURL: candidate.readURL,
+                cleanRel: cleanRel,
+                fullPath: fullPath,
+                location: location,
+                baseCleanRel: baseClean
+            ))
+        }
+
+        if let reader = archiveReader {
+            for item in unextractedCandidates {
+                let pfx = try reader.peekPrefix(entry: item.entry, maxBytes: 16)
+                guard ExpandedThreatCatalog.isSQLiteOrJournalHeader(pfx, fileSize: item.entry.uncompressedSize) else {
+                    continue
+                }
+                let cleanPath = item.entry.path
+                let baseClean = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(cleanPath)
+                items.append(.archiveEntry(
+                    entry: item.entry,
+                    cleanPath: cleanPath,
+                    location: item.logicalPath,
+                    baseCleanPath: baseClean
+                ))
+            }
+        }
+
+        guard !items.isEmpty else { return }
+
+        // Sort all main SQLite DBs ahead of `-wal` / `-journal` files across both extracted and unextracted entries
+        let ordered = items.sorted { lhs, rhs in
+            let lIsWal: Bool
+            let lKey: String
+            switch lhs {
+            case .extractedFile(_, _, let fullPath, _, let base):
+                lIsWal = (base != nil)
+                lKey = fullPath
+            case .archiveEntry(_, let cleanPath, _, let base):
+                lIsWal = (base != nil)
+                lKey = cleanPath
+            }
+            let rIsWal: Bool
+            let rKey: String
+            switch rhs {
+            case .extractedFile(_, _, let fullPath, _, let base):
+                rIsWal = (base != nil)
+                rKey = fullPath
+            case .archiveEntry(_, let cleanPath, _, let base):
+                rIsWal = (base != nil)
+                rKey = cleanPath
+            }
+            if lIsWal != rIsWal { return !lIsWal }
+            return lKey < rKey
+        }
+
+        var manifestSchemas: Set<String> = []
+        var bookRestoreSchemas: [String: ExpandedThreatCatalog.BookRestoreSchemaKind] = [:]
+        var sqliteCount = 0
+
+        func recordSchema(_ path: String) {
+            let lowerPath = path.lowercased()
+            let lowerPrefix = locationPrefix.lowercased()
+            manifestSchemas.insert(lowerPath)
+            if !lowerPrefix.isEmpty && lowerPath.hasPrefix(lowerPrefix) {
+                manifestSchemas.insert(String(lowerPath.dropFirst(lowerPrefix.count)))
+            } else if !lowerPrefix.isEmpty {
+                manifestSchemas.insert(lowerPrefix + lowerPath)
+            }
+        }
+
+        func recordBookRestoreSchema(_ path: String, kind: ExpandedThreatCatalog.BookRestoreSchemaKind) {
+            guard kind != .none else { return }
+            let lowerPath = path.lowercased()
+            let lowerPrefix = locationPrefix.lowercased()
+            bookRestoreSchemas[lowerPath] = (bookRestoreSchemas[lowerPath] ?? .none).merged(with: kind)
+            if !lowerPrefix.isEmpty && lowerPath.hasPrefix(lowerPrefix) {
+                let stripped = String(lowerPath.dropFirst(lowerPrefix.count))
+                bookRestoreSchemas[stripped] = (bookRestoreSchemas[stripped] ?? .none).merged(with: kind)
+            } else if !lowerPrefix.isEmpty {
+                let prefixed = lowerPrefix + lowerPath
+                bookRestoreSchemas[prefixed] = (bookRestoreSchemas[prefixed] ?? .none).merged(with: kind)
+            }
+        }
+
+        func hasRecordedSchema(forBase base: String?) -> Bool {
+            guard let base else { return false }
+            let lowerBase = base.lowercased()
+            let lowerPrefix = locationPrefix.lowercased()
+            if manifestSchemas.contains(lowerBase) { return true }
+            if !lowerPrefix.isEmpty {
+                if manifestSchemas.contains(lowerPrefix + lowerBase) { return true }
+                if lowerBase.hasPrefix(lowerPrefix) && manifestSchemas.contains(String(lowerBase.dropFirst(lowerPrefix.count))) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func recordedBookRestoreSchema(forBase base: String?) -> ExpandedThreatCatalog.BookRestoreSchemaKind {
+            guard let base else { return .none }
+            let lowerBase = base.lowercased()
+            let lowerPrefix = locationPrefix.lowercased()
+            if let k = bookRestoreSchemas[lowerBase] { return k }
+            if !lowerPrefix.isEmpty {
+                if let k = bookRestoreSchemas[lowerPrefix + lowerBase] { return k }
+                if lowerBase.hasPrefix(lowerPrefix),
+                   let k = bookRestoreSchemas[String(lowerBase.dropFirst(lowerPrefix.count))] {
+                    return k
+                }
+            }
+            return .none
+        }
+
+        for item in ordered {
+            sqliteCount += 1
+            let itemLocation: String
+            switch item {
+            case .extractedFile(_, _, _, let loc, _): itemLocation = loc
+            case .archiveEntry(_, _, let loc, _): itemLocation = loc
+            }
+            if sqliteCount > ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget {
+                let floodInd = ThreatIndicator(
+                    signature: "CVE-2026-145459:SQLiteArchiveFlood",
+                    description: WQLocale.pick(
+                        en: "Package contains more than \(ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget) SQLite database/journal files, exceeding static SQLite inspection quota.",
+                        zh: "应用包内包含超过 \(ExpandedThreatCatalog.maxSQLiteFilesPerScanTarget) 个 SQLite 数据库或日志文件，超出静态审查安全配额上限。"
+                    ),
+                    category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                    location: itemLocation,
+                    severity: .highRisk
+                )
+                allIndicators.append(floodInd)
+                allMatchedSymbols.insert(floodInd.signature)
+                break
+            }
+
+            switch item {
+            case .extractedFile(let readURL, let cleanRel, let fullPath, let location, let baseCleanRel):
+                let forceManifest = hasRecordedSchema(forBase: baseCleanRel)
+                let forceBR = recordedBookRestoreSchema(forBase: baseCleanRel)
+                let res = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+                    at: readURL,
+                    location: location,
+                    forceManifestSchemaPresent: forceManifest,
+                    forceBookRestoreSchema: forceBR,
+                    isEmbeddedInAppOrContainer: true
+                )
+                if res.hasManifestSchema {
+                    recordSchema(cleanRel)
+                    recordSchema(fullPath)
+                }
+                if res.bookRestoreSchemaKind != .none {
+                    recordBookRestoreSchema(cleanRel, kind: res.bookRestoreSchemaKind)
+                    recordBookRestoreSchema(fullPath, kind: res.bookRestoreSchemaKind)
+                }
+                for ind in res.indicators {
+                    allIndicators.append(ind)
+                    allMatchedSymbols.insert(ind.signature)
+                }
+            case .archiveEntry(let entry, let cleanPath, let location, let baseCleanPath):
+                guard let reader = archiveReader else { continue }
+                let forceManifest = hasRecordedSchema(forBase: baseCleanPath)
+                let forceBR = recordedBookRestoreSchema(forBase: baseCleanPath)
+                let res = try reader.scanSQLiteEntry(
+                    entry: entry,
+                    location: location,
+                    forceManifestSchemaPresent: forceManifest,
+                    forceBookRestoreSchema: forceBR
+                )
+                if res.hasManifestSchema {
+                    recordSchema(cleanPath)
+                }
+                if res.bookRestoreSchemaKind != .none {
+                    recordBookRestoreSchema(cleanPath, kind: res.bookRestoreSchemaKind)
+                }
+                for ind in res.indicators {
+                    allIndicators.append(ind)
+                    allMatchedSymbols.insert(ind.signature)
+                }
+            }
+        }
+    }
+
+    internal static func scanBundleCandidateSQLitePayloads(
+        appCandidates: [(logicalURL: URL, readURL: URL)],
+        bundleURL: URL,
+        locationPrefix: String,
+        allIndicators: inout [ThreatIndicator],
+        allMatchedSymbols: inout Set<String>
+    ) {
+        try? scanUnifiedArchiveAndBundleSQLitePayloads(
+            appCandidates: appCandidates,
+            bundleURL: bundleURL,
+            locationPrefix: locationPrefix,
+            archiveReader: nil,
+            unextractedCandidates: [],
+            allIndicators: &allIndicators,
+            allMatchedSymbols: &allMatchedSymbols
+        )
+    }
+
+    private static func stripDisambiguatedDuplicateSuffix(from relPath: String) -> String {
+        var current = relPath
+        while let orphanRange = current.range(of: ".__wqg_orphan_"),
+              let endOrphan = current[orphanRange.upperBound...].range(of: "__") {
+            current = String(current[..<orphanRange.lowerBound]) + String(current[orphanRange.upperBound...][endOrphan.upperBound...])
+        }
+        while let dupRange = current.range(of: ".__wqg_dup_"),
+              let endMarker = current[dupRange.upperBound...].range(of: "__") {
+            current = String(current[..<dupRange.lowerBound]) + String(current[dupRange.upperBound...][endMarker.upperBound...])
+        }
+        return current
     }
 }

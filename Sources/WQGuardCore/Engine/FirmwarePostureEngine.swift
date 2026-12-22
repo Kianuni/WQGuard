@@ -68,25 +68,48 @@ public struct SystemOSVersion: Codable, Sendable, Equatable, Hashable, Comparabl
         self.prerelease = nil
     }
 
+    private static let osLabelAnchorRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:^|[^A-Za-z])(?:CPU\s+(?:iPhone\s+)?OS|iPhone\s+OS|iPadOS|iOS|Version)(?:[\s\-_:]+)(?=\d+[._]\d+)"#,
+        options: [.caseInsensitive]
+    )
     private static let versionCoreRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(\d+)\.(\d+)(?:\.(\d+))?(?:[^\w]*\(([\w]+)\))?"#
+        pattern: #"(\d+)\.(\d+)(?:\.(\d+))?"#
+    )
+    private static let anchoredVersionCoreRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(\d+)[._](\d+)(?:[._](\d+))?"#
+    )
+    private static let buildParenRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\((?:Build\s+)?([A-Za-z0-9]{3,32})\)"#,
+        options: [.caseInsensitive]
     )
     private static let rsrSuffixRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"\(\s*[a-zA-Z]\s*\)"#
     )
     private static let prereleaseRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?:^|[\-_.(]\s*|\s+)(?:(?:developer|public)\s+)?(beta|seed|rc|alpha|dev|b|a)(?![A-Za-z])(?:\s*[-_.]?\s*([0-9]+))?"#,
+        pattern: #"(?:^|[\-_.(+~/\[:]\s*|\s+)(?:(?:developer|public)\s+)?(beta|seed|rc|alpha|dev|b|a)(?![A-Za-z_])(?:\s*[-_.]?\s*([0-9]+)(?![A-Za-z0-9_]))?"#,
         options: [.caseInsensitive]
     )
 
     /// Parses version strings such as "26.2", "iOS 27.1", "26.7.2 (24B123)", "27.2.1-beta1", "27.3b1",
-    /// "27.3 beta 1 (24D5001a)", "27.3.0-rc".
+    /// "27.3 beta 1 (24D5001a)", "27.3.0-rc", or Safari User-Agent "CPU iPhone OS 26_2 like Mac OS X".
     public init?(string: String) {
         guard !string.isEmpty, string.utf8.count <= 256 else {
             return nil
         }
-        guard let regex = Self.versionCoreRegex,
-              let match = regex.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) else {
+        let searchStartIndex: String.Index
+        let hasOSAnchor: Bool
+        if let anchorRegex = Self.osLabelAnchorRegex,
+           let anchorMatch = anchorRegex.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)),
+           let anchorRange = Range(anchorMatch.range, in: string) {
+            searchStartIndex = anchorRange.upperBound
+            hasOSAnchor = true
+        } else {
+            searchStartIndex = string.startIndex
+            hasOSAnchor = false
+        }
+        let activeCoreRegex = hasOSAnchor ? Self.anchoredVersionCoreRegex : Self.versionCoreRegex
+        guard let regex = activeCoreRegex,
+              let match = regex.firstMatch(in: string, range: NSRange(searchStartIndex..., in: string)) else {
             return nil
         }
 
@@ -119,9 +142,8 @@ public struct SystemOSVersion: Codable, Sendable, Equatable, Hashable, Comparabl
         // Fail-safe: on oversized/non-ASCII patch component, fall back to 0 (< patched threshold) so
         // vulnerable builds like "26.7.99999999999999999999" and "26.7.\u{FF13}" stay EXPOSED.
         let patch = extract(group: 3).flatMap { Int($0) } ?? 0
-        let build = extract(group: 4)
 
-        // Pre-release tag: inspect the text right after the numeric core (before any build parenthetical).
+        // Pre-release tag: inspect the text right after the numeric core.
         let coreGroup = match.range(at: 3).location != NSNotFound ? 3 : 2
         var remainder = ""
         if let coreRange = Range(match.range(at: coreGroup), in: string) {
@@ -129,6 +151,25 @@ public struct SystemOSVersion: Codable, Sendable, Equatable, Hashable, Comparabl
         }
         if remainder.hasPrefix(".-") || remainder.hasPrefix(".\u{2212}") {
             return nil
+        }
+        let rsrStrippedRemainder: String
+        if let rsrRegex = Self.rsrSuffixRegex {
+            let remNSRange = NSRange(remainder.startIndex..<remainder.endIndex, in: remainder)
+            rsrStrippedRemainder = rsrRegex.stringByReplacingMatches(in: remainder, range: remNSRange, withTemplate: " ")
+        } else {
+            rsrStrippedRemainder = remainder
+        }
+        let build: String?
+        if let bpRegex = Self.buildParenRegex,
+           let bpMatch = bpRegex.firstMatch(in: rsrStrippedRemainder, range: NSRange(rsrStrippedRemainder.startIndex..., in: rsrStrippedRemainder)),
+           bpMatch.numberOfRanges > 1,
+           let bRange = Range(bpMatch.range(at: 1), in: rsrStrippedRemainder) {
+            let candidate = String(rsrStrippedRemainder[bRange])
+            let lowerCand = candidate.lowercased()
+            let isPrereleaseWord = lowerCand.hasPrefix("beta") || lowerCand.hasPrefix("alpha") || lowerCand.hasPrefix("seed") || lowerCand.hasPrefix("dev") || lowerCand == "rc"
+            build = isPrereleaseWord ? nil : candidate
+        } else {
+            build = nil
         }
 
         self.major = major
@@ -196,7 +237,7 @@ public struct SystemOSVersion: Codable, Sendable, Equatable, Hashable, Comparabl
 
         // Any other mention of a pre-release keyword => unclassifiable beta (fail-safe).
         let lower = cleanedRemainder.lowercased()
-        if lower.contains("beta") || lower.contains("seed") || lower.contains("alpha") {
+        if lower.contains("beta") || lower.contains("seed") || lower.contains("alpha") || lower.contains("dev") {
             return "beta"
         }
         return nil
@@ -295,6 +336,12 @@ public enum FirmwareCVEID: String, Codable, Sendable, CaseIterable {
     case webkitSandboxEscape = "CVE-2026-113897"
     case accessorySetupBluetooth = "CVE-2026-84493"
     case bookRestoreEscape = "PoC:BookRestore"
+    case mobileBackupSQLite0day = "CVE-2026-145459"
+    case boringSSLCertBypass = "CVE-2026-114015"
+    case webkitPrivateRelayLeak = "CVE-2026-145443"
+    case tccRaceSandboxEscape = "CVE-2026-132413"
+    case sandboxFaceTimeEscape = "CVE-2026-132466"
+    case apfsKernelOOB = "CVE-2026-113928"
 }
 
 public struct FirmwareVulnerability: Codable, Sendable, Identifiable, Equatable {
@@ -367,6 +414,37 @@ public struct FirmwarePostureReport: Codable, Sendable, Equatable {
             self.overallRiskTier = .safe
         }
     }
+
+    enum CodingKeys: String, CodingKey {
+        case osVersion, evaluatedAt, overallRiskTier, exposedVulnerabilities, patchedVulnerabilities, actionableMitigations, totalEvaluated, exposedCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let osVersion = try container.decode(SystemOSVersion.self, forKey: .osVersion)
+        let evaluatedAt: Date
+        if let dateStr = try? container.decode(String.self, forKey: .evaluatedAt) {
+            let isoFrac = ISO8601DateFormatter()
+            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let parsed = isoFrac.date(from: dateStr) ?? ISO8601DateFormatter().date(from: dateStr) {
+                evaluatedAt = parsed
+            } else {
+                evaluatedAt = try container.decode(Date.self, forKey: .evaluatedAt)
+            }
+        } else {
+            evaluatedAt = try container.decode(Date.self, forKey: .evaluatedAt)
+        }
+        let exposed = try container.decode([FirmwareVulnerability].self, forKey: .exposedVulnerabilities)
+        let patched = try container.decode([FirmwareVulnerability].self, forKey: .patchedVulnerabilities)
+        let mitigations = try container.decode([ActionableMitigation].self, forKey: .actionableMitigations)
+        self.init(
+            osVersion: osVersion,
+            evaluatedAt: evaluatedAt,
+            exposedVulnerabilities: exposed,
+            patchedVulnerabilities: patched,
+            actionableMitigations: mitigations
+        )
+    }
 }
 
 // MARK: - 5. Firmware Posture Engine Evaluator
@@ -422,7 +500,7 @@ public final class FirmwarePostureEngine: Sendable {
                 version: version,
                 ios18Patch: SystemOSVersion(major: 18, minor: 7, patch: 11),
                 ios26Patch: SystemOSVersion(major: 26, minor: 7, patch: 1),
-                ios27Patch: nil
+                ios27Patch: SystemOSVersion(major: 27, minor: 0, patch: 0)
             )
 
         case .audioMxdBypass:
@@ -431,7 +509,7 @@ public final class FirmwarePostureEngine: Sendable {
                 version: version,
                 ios18Patch: SystemOSVersion(major: 18, minor: 7, patch: 11),
                 ios26Patch: SystemOSVersion(major: 26, minor: 6, patch: 1),
-                ios27Patch: nil
+                ios27Patch: SystemOSVersion(major: 27, minor: 0, patch: 0)
             )
 
         case .dyldZeroDay:
@@ -440,7 +518,7 @@ public final class FirmwarePostureEngine: Sendable {
                 version: version,
                 ios18Patch: SystemOSVersion(major: 18, minor: 7, patch: 5),
                 ios26Patch: SystemOSVersion(major: 26, minor: 3, patch: 0),
-                ios27Patch: nil
+                ios27Patch: SystemOSVersion(major: 27, minor: 0, patch: 0)
             )
 
         case .accessorySetupBluetooth:
@@ -458,17 +536,70 @@ public final class FirmwarePostureEngine: Sendable {
                 version: version,
                 minMajor: 18,
                 ios26Patch: SystemOSVersion(major: 26, minor: 2, patch: 0),
-                ios27Patch: nil
+                ios27Patch: SystemOSVersion(major: 27, minor: 0, patch: 0)
+            )
+
+        case .mobileBackupSQLite0day:
+            // CVE-2026-145459: Actively exploited 0-day patched ONLY in iOS 27.3.1+ (not backported to iOS 26 or iOS 18)
+            return isExposedBranchMatrix(
+                version: version,
+                ios26Patch: nil,
+                ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 1),
+                failSafeOnTargetBeta: true
+            )
+
+        case .boringSSLCertBypass:
+            // CVE-2026-114015: Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13
+            return isExposedBranchMatrix(
+                version: version,
+                ios18Patch: SystemOSVersion(major: 18, minor: 7, patch: 13),
+                ios26Patch: SystemOSVersion(major: 26, minor: 7, patch: 5),
+                ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 1),
+                failSafeOnTargetBeta: true
+            )
+
+        case .webkitPrivateRelayLeak:
+            // CVE-2026-145443: iCloud Private Relay real-IP leak (iOS 15+ feature), patched in iOS 27.3.1+
+            return isExposedBranchMatrix(
+                version: version,
+                minMajor: 15,
+                ios26Patch: nil,
+                ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 1),
+                failSafeOnTargetBeta: true
+            )
+
+        case .tccRaceSandboxEscape, .sandboxFaceTimeEscape, .apfsKernelOOB:
+            // CVE-2026-132413, CVE-2026-132466, CVE-2026-113928: Patched in iOS 27.3 and iOS 26.7.4
+            return isExposedBranchMatrix(
+                version: version,
+                ios26Patch: SystemOSVersion(major: 26, minor: 7, patch: 4),
+                ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 0),
+                failSafeOnTargetBeta: true
             )
         }
+    }
+
+    private func isBelowPatchThreshold(
+        _ version: SystemOSVersion,
+        target: SystemOSVersion,
+        failSafeOnTargetBeta: Bool
+    ) -> Bool {
+        if version < target {
+            return true
+        }
+        if failSafeOnTargetBeta && version == target && version.betaOrdinal != nil {
+            return true
+        }
+        return false
     }
 
     private func isExposedBranchMatrix(
         version: SystemOSVersion,
         minMajor: Int = 0,
         ios18Patch: SystemOSVersion? = nil,
-        ios26Patch: SystemOSVersion,
-        ios27Patch: SystemOSVersion?
+        ios26Patch: SystemOSVersion?,
+        ios27Patch: SystemOSVersion?,
+        failSafeOnTargetBeta: Bool = true
     ) -> Bool {
         if version.major < minMajor {
             return false
@@ -478,17 +609,20 @@ public final class FirmwarePostureEngine: Sendable {
                 return false
             }
             if version.major == 27 {
-                return version < p27
+                return isBelowPatchThreshold(version, target: p27, failSafeOnTargetBeta: failSafeOnTargetBeta)
             }
         } else if version.major >= 27 {
             return false
         }
 
         if version.major == 26 {
-            return version < ios26Patch
+            guard let p26 = ios26Patch else {
+                return true
+            }
+            return isBelowPatchThreshold(version, target: p26, failSafeOnTargetBeta: failSafeOnTargetBeta)
         }
         if let p18 = ios18Patch, version.major == 18 {
-            return version < p18
+            return isBelowPatchThreshold(version, target: p18, failSafeOnTargetBeta: failSafeOnTargetBeta)
         }
         return true
     }
@@ -541,16 +675,16 @@ public final class FirmwarePostureEngine: Sendable {
                 cvssScore: 8.8,
                 severity: .highRisk,
                 affectedDescription: WQLocale.pick(
-                    en: "iOS 26.0 – 26.7.3 and iOS 27.0 – 27.2.1",
-                    zh: "iOS 26.0 – 26.7.3 及 iOS 27.0 – 27.2.1"
+                    en: "iOS 26.0 – 26.7.5 and iOS 27.0 – 27.2.1",
+                    zh: "iOS 26.0 – 26.7.5 及 iOS 27.0 – 27.2.1"
                 ),
                 patchedVersionDescription: WQLocale.pick(
                     en: "iOS 27.3 (patched in iOS 27.3 beta 2+)",
                     zh: "iOS 27.3（已于 iOS 27.3 beta 2+ 修复）"
                 ),
                 details: WQLocale.pick(
-                    en: "Confused-deputy flaw in containermanagerd when handling class=7 (App Group) part=3 (Library/Caches) queries without prefix containment checks. Combined with escaping symlinks and fsgetpath inode enumeration, it tricks the kernel into issuing sandbox extension tokens for arbitrary app containers. Patched by Apple in iOS 27.3 beta 2+ / iOS 27.3, while iOS 26.0–26.7.3 and 27.0–27.2.1 remain exposed.",
-                    zh: "利用 containermanagerd 在处理 class=7 (App Group) part=3 (Library/Caches) 查询时缺少路径前缀隔离校验的 Confused Deputy 漏洞，结合 escaping symlink 与 fsgetpath 诱导内核签发任意 App 容器的沙盒扩展令牌。Apple 已在 iOS 27.3 beta 2+ / iOS 27.3 修复，iOS 26.0–26.7.3 与 27.0–27.2.1 仍受影响。"
+                    en: "Confused-deputy flaw in containermanagerd when handling class=7 (App Group) part=3 (Library/Caches) queries without prefix containment checks. Combined with escaping symlinks and \(IOCTokenArmor.tFsgetpath) inode enumeration, it tricks the kernel into issuing sandbox extension tokens for arbitrary app containers. Patched by Apple in iOS 27.3 beta 2+ / iOS 27.3, while iOS 26.0–26.7.5 and 27.0–27.2.1 remain exposed.",
+                    zh: "利用 containermanagerd 在处理 class=7 (App Group) part=3 (Library/Caches) 查询时缺少路径前缀隔离校验的 Confused Deputy 漏洞，结合 escaping symlink 与 \(IOCTokenArmor.tFsgetpath) 诱导内核签发任意 App 容器的沙盒扩展令牌。Apple 已在 iOS 27.3 beta 2+ / iOS 27.3 修复，iOS 26.0–26.7.5 与 27.0–27.2.1 仍受影响。"
                 ),
                 mitigations: [
                     ActionableMitigation(
@@ -1066,6 +1200,219 @@ public final class FirmwarePostureEngine: Sendable {
                         ),
                         category: .wqguardScan,
                         relatedCVEs: ["PoC:BookRestore"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .mobileBackupSQLite0day,
+                name: WQLocale.pick(
+                    en: "MobileBackup SQLite Arbitrary Code Execution 0-Day (CVE-2026-145459)",
+                    zh: "MobileBackup 备份数据库 SQLite 任意代码执行在野 0-Day (CVE-2026-145459)"
+                ),
+                subsystem: "MobileBackup / SQLite",
+                cvssScore: 7.8,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "All iOS versions prior to iOS 27.3.1 (including iOS 27.3.0 and iOS 26.x)",
+                    zh: "iOS 27.3.1 之前的全部版本（含 iOS 27.3.0 与 iOS 26.x 全系）"
+                ),
+                patchedVersionDescription: "iOS 27.3.1",
+                details: WQLocale.pick(
+                    en: "SQL injection and path-validation vulnerability in MobileBackup when processing maliciously crafted SQLite backup databases. Confirmed by Apple to have been actively exploited in the wild against targeted individuals prior to iOS 27.3.1. Fixed only in iOS 27.3.1+.",
+                    zh: "MobileBackup 在解析构造的恶意 SQLite 备份数据库时存在 SQL 注入与路径校验缺陷，可导致高权限守护进程执行任意代码。Apple 官方确认该漏洞在修复前已在野遭针对性利用，仅在 iOS 27.3.1 及更高版本修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Audit IPAs & Backup Databases for SQLite Exploit Payloads",
+                            zh: "审查侧载包与备份数据库中的恶意 SQLite 载荷"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Never restore untrusted iTunes/Finder backups, enable Encrypted Local Backups, and scan third-party IPAs or Manifest.db files with WQGuard to detect weaponized SQLite payloads and \(IOCTokenArmor.tMobileBackupFw) linkage.",
+                            zh: "严禁恢复来源不明的本地备份并开启加密本地备份；在安装第三方 IPA 或使用备份前通过 WQGuard 扫描内嵌 SQLite 数据库（如 Manifest.db）与 \(IOCTokenArmor.tMobileBackupFw) 调用。"
+                        ),
+                        category: .wqguardScan,
+                        relatedCVEs: ["CVE-2026-145459"]
+                    ),
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Restrict Unpaired Host Computer Trust & Enable Lockdown Mode",
+                            zh: "限制陌生电脑信任配对并按需开启锁定模式"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Decline 'Trust This Computer' prompts on untrusted USB hosts/chargers, or enable Settings -> Privacy & Security -> Lockdown Mode if facing targeted spyware risk.",
+                            zh: "连接陌生电脑或公共充电口时一律拒绝「信任此电脑」配对弹窗；高风险目标人群可前往「设置 -> 隐私与安全性 -> 锁定模式」开启强隔离。"
+                        ),
+                        category: .systemSettings,
+                        actionUrl: "App-Prefs:root=Privacy",
+                        relatedCVEs: ["CVE-2026-145459"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .boringSSLCertBypass,
+                name: WQLocale.pick(
+                    en: "BoringSSL TLS Certificate Validation Network Interception (CVE-2026-114015)",
+                    zh: "BoringSSL TLS 证书校验绕过与中间人流量劫持 (CVE-2026-114015)"
+                ),
+                subsystem: "BoringSSL / Network TLS",
+                cvssScore: 8.1,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 27 < 27.3.1, iOS 26 < 26.7.5, and iOS 18 < 18.7.13",
+                    zh: "iOS 27 < 27.3.1、iOS 26 < 26.7.5 及 iOS 18 < 18.7.13"
+                ),
+                patchedVersionDescription: "iOS 27.3.1 / iOS 26.7.5 / iOS 18.7.13",
+                details: WQLocale.pick(
+                    en: "Certificate chain validation flaw in BoringSSL enabling an attacker in a privileged network position to spoof TLS endpoints and intercept encrypted application traffic without triggering certificate warnings. Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13.",
+                    zh: "BoringSSL 证书链验证逻辑存在绕过缺陷，处于特权网络位置的攻击者可伪造 TLS 证书并实施中间人加密流量劫持而不触发证书告警。Apple 已于 iOS 27.3.1、iOS 26.7.5 及 iOS 18.7.13 修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Avoid Untrusted Wi-Fi & Enforce Encrypted Tunnel Transport",
+                            zh: "规避不可信公共 Wi-Fi 并启用端到端加密隧道"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Disable Auto-Join on public Wi-Fi networks in Settings -> Wi-Fi and route traffic over a trusted WireGuard/TLS 1.3 encrypted proxy or cellular connection when remaining on unpatched firmware.",
+                            zh: "在「设置 -> 无线局域网」中关闭公共 Wi-Fi 自动加入，未升级固件期间优先使用蜂窝网络或经受信任的加密代理隧道传输数据。"
+                        ),
+                        category: .networkProxy,
+                        actionUrl: "App-Prefs:root=WIFI",
+                        relatedCVEs: ["CVE-2026-114015"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .webkitPrivateRelayLeak,
+                name: WQLocale.pick(
+                    en: "WebKit iCloud Private Relay Real-IP Deanonymization (CVE-2026-145443)",
+                    zh: "WebKit iCloud 专用代理真实 IP 地址泄露 (CVE-2026-145443)"
+                ),
+                subsystem: "WebKit / iCloud Private Relay",
+                cvssScore: 6.5,
+                severity: .caution,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 15.0 – 27.3.0 (all iCloud Private Relay builds prior to iOS 27.3.1)",
+                    zh: "iOS 15.0 – 27.3.0（iOS 27.3.1 之前支持 iCloud 专用代理的全部版本）"
+                ),
+                patchedVersionDescription: "iOS 27.3.1",
+                details: WQLocale.pick(
+                    en: "Network egress handling flaw in WebKit where maliciously crafted web content can bypass iCloud Private Relay egress proxying and expose the client's real IP address to a remote server. Patched in iOS 27.3.1.",
+                    zh: "WebKit 网络出口路径处理存在绕过缺陷，恶意网页可穿透 iCloud 专用代理出口并将设备真实公网 IP 暴露给远端服务器。Apple 已于 iOS 27.3.1 修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Route WebKit Traffic Through System-Wide TUN Proxy",
+                            zh: "使用全局 TUN 级网络代理接管 WebKit 出口流量"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Do not rely solely on iCloud Private Relay for IP anonymity on iOS < 27.3.1; use a system-wide TUN/VPN proxy (such as Surge, Loon, Stash, or Shadowrocket) with UDP/WebRTC leak protection enabled.",
+                            zh: "在 iOS 27.3.1 以下版本切勿单独依赖 iCloud 专用代理隐藏真实 IP；建议启用全局 TUN 模式网络代理（如 Surge、Loon、Stash 或 Shadowrocket）并开启 WebRTC/UDP 防泄漏。"
+                        ),
+                        category: .networkProxy,
+                        relatedCVEs: ["CVE-2026-145443"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .tccRaceSandboxEscape,
+                name: WQLocale.pick(
+                    en: "TCC Authorization Daemon Race Condition Sandbox Escape (CVE-2026-132413)",
+                    zh: "TCC 隐私守护进程竞态条件沙盒逃逸 (CVE-2026-132413)"
+                ),
+                subsystem: "TCC (Transparency, Consent, and Control)",
+                cvssScore: 8.4,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 27 < 27.3 and iOS 26 < 26.7.4",
+                    zh: "iOS 27 < 27.3 及 iOS 26 < 26.7.4"
+                ),
+                patchedVersionDescription: "iOS 27.3 / iOS 26.7.4",
+                details: WQLocale.pick(
+                    en: "Time-of-check to time-of-use (TOCTOU) race condition in TCC client validation allowing a local malicious application to break out of its Seatbelt sandbox and obtain unauthorized privacy permissions. Patched in iOS 27.3 and iOS 26.7.4.",
+                    zh: "TCC 权限守护进程在校验客户端身份时存在检查时间与使用时间（TOCTOU）竞态漏洞，本地恶意应用可通过并发冲击突破应用沙盒并越权获取隐私访问权限。已于 iOS 27.3 与 iOS 26.7.4 修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Audit Installed & Sideloaded Apps for Private TCC Linkage",
+                            zh: "静态排查直接链接私有 TCC 框架与服务的应用"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Run WQGuard on installed apps and IPAs to detect unauthorized \(IOCTokenArmor.tTCCPrivFw) imports, private TCC mutation SPIs, \(IOCTokenArmor.tTCCDaemon) XPC targeting, or \(IOCTokenArmor.tTCCPrivPrefix)* manager entitlements.",
+                            zh: "使用 WQGuard 扫描已安装应用与待装 IPA，精准拦截直接引用 \(IOCTokenArmor.tTCCPrivFw)、私有 TCC 篡改接口、\(IOCTokenArmor.tTCCDaemon) 服务或持有 \(IOCTokenArmor.tTCCPrivPrefix)* 特权的高危包。"
+                        ),
+                        category: .wqguardScan,
+                        relatedCVEs: ["CVE-2026-132413"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .sandboxFaceTimeEscape,
+                name: WQLocale.pick(
+                    en: "Sandbox & FaceTime Out-of-Bounds Write Escape (CVE-2026-132466)",
+                    zh: "Sandbox 与 FaceTime 越界写入沙盒逃逸 (CVE-2026-132466)"
+                ),
+                subsystem: "Darwin Sandbox / FaceTime",
+                cvssScore: 8.6,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 27 < 27.3 and iOS 26 < 26.7.4",
+                    zh: "iOS 27 < 27.3 及 iOS 26 < 26.7.4"
+                ),
+                patchedVersionDescription: "iOS 27.3 / iOS 26.7.4",
+                details: WQLocale.pick(
+                    en: "Out-of-bounds write vulnerability in Sandbox and FaceTime IPC handling allowing a malicious application or crafted session payload to escape application sandbox confinement. Patched in iOS 27.3 and iOS 26.7.4.",
+                    zh: "Sandbox 与 FaceTime 跨进程通信处理存在越界写入漏洞，恶意本地应用或畸形会话载荷可利用该内存破坏原语逃逸出应用沙盒限制。Apple 已于 iOS 27.3 与 iOS 26.7.4 修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Restrict FaceTime Calls From Unknown Contacts",
+                            zh: "限制陌生账号呼入并定期排查高危侧载包"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Enable Silence Unknown Callers in Settings -> Apps -> FaceTime and remove unverified sideloaded packages flagged by WQGuard on devices running firmware older than iOS 27.3 / 26.7.4.",
+                            zh: "在「设置 -> App -> FaceTime 通话」中开启「静音未知来电」，并在低于 iOS 27.3 / 26.7.4 的设备上清理经 WQGuard 检出异常权限或内联系统调用的侧载应用。"
+                        ),
+                        category: .systemSettings,
+                        actionUrl: "App-Prefs:root=FACETIME",
+                        relatedCVEs: ["CVE-2026-132466"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .apfsKernelOOB,
+                name: WQLocale.pick(
+                    en: "APFS Kernel Integer Overflow & Memory Corruption (CVE-2026-113928)",
+                    zh: "APFS 文件系统内核整数溢出与越界内存破坏 (CVE-2026-113928)"
+                ),
+                subsystem: "APFS / XNU Kernel",
+                cvssScore: 7.8,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 27 < 27.3 and iOS 26 < 26.7.4",
+                    zh: "iOS 27 < 27.3 及 iOS 26 < 26.7.4"
+                ),
+                patchedVersionDescription: "iOS 27.3 / iOS 26.7.4",
+                details: WQLocale.pick(
+                    en: "Integer overflow leading to out-of-bounds kernel memory write in Apple File System (APFS), enabling a local application to trigger unexpected kernel termination or corrupt kernel heap memory. Patched in iOS 27.3 and iOS 26.7.4.",
+                    zh: "Apple 文件系统（APFS）内核驱动存在整数溢出并引发内核态越界内存写入，本地恶意应用可借此触发内核崩溃或破坏内核堆内存以配合本地提权链。已于 iOS 27.3 与 iOS 26.7.4 修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Block Direct-Syscall & Untrusted Sideloaded Binaries",
+                            zh: "阻断含直接内核系统调用与未知来源的侧载二进制"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Use WQGuard before installing sideloaded IPAs to block binaries containing inline ARM64 svc #0x80 kernel syscalls, \(IOCTokenArmor.tFsgetpath) APFS inode enumeration, or unauthorized container entitlements.",
+                            zh: "在安装第三方侧载包前通过 WQGuard 执行 Mach-O 指令级与导入表扫描，阻断包含内联 ARM64 svc #0x80 内核系统调用、\(IOCTokenArmor.tFsgetpath) 节点遍历或越权容器声明的可疑二进制。"
+                        ),
+                        category: .wqguardScan,
+                        relatedCVEs: ["CVE-2026-113928"]
                     )
                 ]
             )

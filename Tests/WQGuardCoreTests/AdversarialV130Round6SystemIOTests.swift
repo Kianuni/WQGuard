@@ -174,7 +174,7 @@ final class AdversarialV130Round6SystemIOTests: XCTestCase {
             let report = FirmwarePostureEngine.shared.evaluate(osVersion: v)
             XCTAssertEqual(report.overallRiskTier, .highRisk, "\(s.debugDescription) parsed as \(v) must be .highRisk")
             XCTAssertTrue(isExposed(.worseQuery0day, report), "\(s.debugDescription) must expose worse_query")
-            XCTAssertEqual(report.totalEvaluated, 13)
+            XCTAssertEqual(report.totalEvaluated, 19)
         }
 
         // 27.3 beta 2 / RC / GM and later are patched for worse_query.

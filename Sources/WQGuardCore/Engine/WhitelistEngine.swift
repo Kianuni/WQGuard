@@ -342,6 +342,8 @@ public final class WhitelistEngine: @unchecked Sendable {
             || sig == "BUNDLE_ESCAPING_SYMLINK"
             || sig == "ArchiveSymlinkCollision"
             || sig == "ArchiveSymlinkQuotaExceeded"
+            || sig == "BUNDLE_SCAN_TRUNCATED"
+            || sig == "CVE-2026-145459:SQLiteArchiveFlood"
             || sig.hasPrefix("CONTAINER_")
             || sig == "SYSTEMGROUP_SUPERVISION_DETECTED"
             || sig.hasPrefix("CloudConfigurationDetails.")
@@ -363,8 +365,6 @@ public final class WhitelistEngine: @unchecked Sendable {
             || sig == "com.apple.private.MobileContainerManager.allowed"
             || sig == "com.apple.private.security.storage.AppDataContainers"
             || sig == "platform-application"
-            || sig == "com.apple.private.tcc.allow"
-            || sig == "com.apple.private.tcc.allow-prompting"
             || sig == "keychain-access-groups(*)"
             || sig == "arm64:svc_0x80"
             || sig.contains(IOCTokenArmor.tPhotoLibFw)
@@ -382,6 +382,9 @@ public final class WhitelistEngine: @unchecked Sendable {
         if sig.hasPrefix("MobileGestaltTamper:")
             || sig.hasPrefix("BookRestore:")
             || sig.hasPrefix("CVE-2026-")
+            || sig.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
+            || sig.hasPrefix(IOCTokenArmor.tMobileBackupPrivPrefix)
+            || sig.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
             || sig.hasPrefix("com.apple.private.photos.")
             || (sig.hasPrefix("UIBackgroundModes(") && sig.hasSuffix("+\(IOCTokenArmor.tUIPasteboard)")) {
             return true
@@ -621,12 +624,16 @@ public final class WhitelistEngine: @unchecked Sendable {
                 }
             }
 
-            // 3. Team ID match check (if rule explicitly restricts Team IDs)
+            // 3. Team ID match check (if rule explicitly restricts Team IDs; enforce strict ASCII byte case-folding so Unicode Kelvin/Long-S scalars cannot spoof ASCII Team IDs)
             if !cleanTeamIds.isEmpty {
                 let trimmedCandidateTeam = teamId?.trimmingCharacters(in: PatternMatcher.asciiWhitespace) ?? ""
+                let asciiLower: (String) -> [UInt8] = { s in
+                    s.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 &+ 0x20) : $0 }
+                }
+                let candidateBytes = asciiLower(trimmedCandidateTeam)
                 guard !trimmedCandidateTeam.isEmpty,
                       !PatternMatcher.containsForbiddenScalar(trimmedCandidateTeam),
-                      cleanTeamIds.contains(where: { $0.caseInsensitiveCompare(trimmedCandidateTeam) == .orderedSame }) else {
+                      cleanTeamIds.contains(where: { asciiLower($0) == candidateBytes }) else {
                     continue
                 }
             }

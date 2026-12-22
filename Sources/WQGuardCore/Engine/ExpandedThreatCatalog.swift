@@ -329,9 +329,9 @@ public enum ExpandedThreatCatalog {
             }
         }
 
-        // Entitlement checks (ignore explicit boolean `false` / integer `0` placeholders)
+        // Entitlement checks (ignore inactive `false` / `0` / empty collection or string placeholders)
         for (key, val) in entitlements {
-            if isExplicitFalseOrZeroEntitlementValue(val) {
+            if isInactiveEntitlementValue(val) {
                 continue
             }
             if key.hasPrefix(photosEntitlementPrefix) || key == photosBourgeoisieEntitlement {
@@ -801,6 +801,29 @@ public enum ExpandedThreatCatalog {
         return false
     }
 
+    /// Returns `true` when an entitlement value carries no active grant (`nil`, `NSNull`, `false`, `0`,
+    /// empty/whitespace `String`, empty `[Any]` / `[String: Any]`, or nested collections of inactive placeholders).
+    internal static func isInactiveEntitlementValue(_ val: Any?, depth: Int = 0) -> Bool {
+        guard depth < 32 else { return false }
+        guard let val else { return true }
+        if val is NSNull {
+            return true
+        }
+        if isExplicitFalseOrZeroEntitlementValue(val) {
+            return true
+        }
+        if let str = val as? String {
+            return str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if let arr = val as? [Any] {
+            return arr.isEmpty || arr.allSatisfy { isInactiveEntitlementValue($0, depth: depth + 1) }
+        }
+        if let dict = val as? [String: Any] {
+            return dict.isEmpty || dict.values.allSatisfy { isInactiveEntitlementValue($0, depth: depth + 1) }
+        }
+        return false
+    }
+
     /// 7. Evaluates AudioMxd Microphone TCC Bypass (CVE-2026-65339) indicators.
     public static func evaluateAudioMxdBypass(
         linkedDylibs: [String],
@@ -811,9 +834,9 @@ public enum ExpandedThreatCatalog {
         var indicators: [ThreatIndicator] = []
         var emittedSignatures: Set<String> = []
 
-        // Entitlement checks (ignore explicit boolean `false` / integer `0` placeholders)
+        // Entitlement checks (ignore inactive placeholders)
         for key in entitlements.keys.sorted() {
-            if isExplicitFalseOrZeroEntitlementValue(entitlements[key]) {
+            if isInactiveEntitlementValue(entitlements[key]) {
                 continue
             }
             if key.hasPrefix("com.apple.private.mediaexperience") || key.hasPrefix("com.apple.private.cmsession") {
@@ -873,9 +896,9 @@ public enum ExpandedThreatCatalog {
         var indicators: [ThreatIndicator] = []
         var emittedSignatures: Set<String> = []
 
-        // Entitlement checks (ignore explicit boolean `false` / integer `0` placeholders)
+        // Entitlement checks (ignore inactive placeholders)
         for key in entitlements.keys.sorted() {
-            if isExplicitFalseOrZeroEntitlementValue(entitlements[key]) {
+            if isInactiveEntitlementValue(entitlements[key]) {
                 continue
             }
             if key.hasPrefix("com.apple.private.bookassetd") || key.hasPrefix(IOCTokenArmor.tStorePrivPrefix) {
@@ -922,7 +945,10 @@ public enum ExpandedThreatCatalog {
             }
 
             for key in SignatureCatalog.standaloneExploitStringRules.keys.sorted() {
-                guard let rule = SignatureCatalog.standaloneExploitStringRules[key] else { continue }
+                guard let rule = SignatureCatalog.standaloneExploitStringRules[key],
+                      rule.pattern.hasPrefix("BookRestore:") || rule.pattern.hasPrefix("MobileGestaltTamper:") else {
+                    continue
+                }
                 for str in textStrings where str.contains(key) {
                     if emittedSignatures.insert(rule.pattern).inserted {
                         indicators.append(rule.toIndicator(at: "__TEXT: \(str)"))
@@ -955,7 +981,7 @@ public enum ExpandedThreatCatalog {
         // 1. Private AccessorySetupKit entitlements on non-App Store builds
         if effectiveEntChannel != .appStore {
             let matchedAccessoryEntKeys = entitlements.keys.sorted().filter { key in
-                if isExplicitFalseOrZeroEntitlementValue(entitlements[key]) {
+                if isInactiveEntitlementValue(entitlements[key]) {
                     return false
                 }
                 return key.hasPrefix("com.apple.private.accessorysetupkit")
@@ -1238,24 +1264,23 @@ public enum ExpandedThreatCatalog {
             ))
         }
 
-        let tccKeys = ["com.apple.private.tcc.allow", "com.apple.private.tcc.allow-prompting"]
-        for tccKey in tccKeys {
+        for tccKey in entitlements.keys.sorted() where tccKey.hasPrefix(IOCTokenArmor.tTCCPrivPrefix) {
             guard let rawVal = entitlements[tccKey] else { continue }
-            let services = extractNonEmptyEntitlementStrings(rawVal)
-            let boolActive = (parseEntitlementBool(rawVal) == true)
-            if !services.isEmpty || boolActive {
-                let detail = services.isEmpty ? tccKey : services.joined(separator: ", ")
-                indicators.append(ThreatIndicator(
-                    signature: tccKey,
-                    description: WQLocale.pick(
-                        en: "Declares private TCC privacy bypass entitlement \(tccKey) (\(detail)), enabling access to protected user data without standard TCC consent.",
-                        zh: "声明了私有 TCC 隐私免授权特权 \(tccKey) (\(detail))，可绕过标准系统授权弹窗访问受保护隐私数据。"
-                    ),
-                    category: "TCC Privacy Bypass",
-                    location: location,
-                    severity: .highRisk
-                ))
+            if isInactiveEntitlementValue(rawVal) {
+                continue
             }
+            let services = extractNonEmptyEntitlementStrings(rawVal)
+            let detail = services.isEmpty ? tccKey : services.joined(separator: ", ")
+            indicators.append(ThreatIndicator(
+                signature: tccKey,
+                description: WQLocale.pick(
+                    en: "Declares private TCC privacy/manager entitlement \(tccKey) (\(detail)), enabling unauthorized TCC daemon access or silent consent bypass (CVE-2026-132413).",
+                    zh: "声明了私有 TCC 隐私或管理特权 \(tccKey) (\(detail))，可非授权访问 TCC 守护进程或绕过系统隐私弹窗 (CVE-2026-132413)。"
+                ),
+                category: "TCC Privacy Bypass",
+                location: location,
+                severity: .highRisk
+            ))
         }
 
         let keychainGroups = extractNonEmptyEntitlementStrings(entitlements["keychain-access-groups"])
@@ -1276,5 +1301,2867 @@ public enum ExpandedThreatCatalog {
         }
 
         return indicators
+    }
+
+    // MARK: - 11. MobileBackup (CVE-2026-145459) & TCC Race/SPI (CVE-2026-132413) Evaluators
+
+    /// Evaluates restricted MobileBackup (`CVE-2026-145459`) and private TCC (`CVE-2026-132413`) entitlements,
+    /// framework linkages, private SPI symbols, and XPC Mach service references.
+    public static func evaluateMobileBackupAndTCCBypass(
+        linkedDylibs: [String],
+        symbols: [String],
+        textStrings: [String],
+        entitlements: [String: Any],
+        cryptid: UInt32
+    ) -> [ThreatIndicator] {
+        var indicators: [ThreatIndicator] = []
+        var emittedSignatures: Set<String> = []
+
+        func appendOnce(_ indicator: ThreatIndicator) {
+            if emittedSignatures.insert(indicator.signature).inserted {
+                indicators.append(indicator)
+            }
+        }
+
+        let mbPrivPrefix = IOCTokenArmor.tMobileBackupPrivPrefix
+        let bdPrivPrefix = IOCTokenArmor.tBackupdPrivPrefix
+        for key in entitlements.keys.sorted() {
+            guard key.hasPrefix(mbPrivPrefix) || key.hasPrefix(bdPrivPrefix) else { continue }
+            if isInactiveEntitlementValue(entitlements[key]) {
+                continue
+            }
+            appendOnce(ThreatIndicator(
+                signature: "CVE-2026-145459:\(key)",
+                description: WQLocale.pick(
+                    en: "Declares restricted Apple private MobileBackup entitlement (\(key)), enabling privileged backupd restore or SQLite payload staging (CVE-2026-145459).",
+                    zh: "声明了 Apple 私有 MobileBackup 备份恢复特权 (\(key))，可用于驱动 backupd 执行越权恢复或投递 CVE-2026-145459 SQLite 载荷。"
+                ),
+                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                location: "CSBlob Entitlements",
+                severity: .highRisk
+            ))
+        }
+
+        guard cryptid == 0 else {
+            return indicators
+        }
+
+        for dylib in linkedDylibs {
+            if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: IOCTokenArmor.tMobileBackupFw),
+               let rule = SignatureCatalog.standaloneExploitDylibRules[IOCTokenArmor.tMobileBackupFw] {
+                appendOnce(rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib))"))
+            }
+            if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: IOCTokenArmor.tTCCPrivFw),
+               let rule = SignatureCatalog.standaloneExploitDylibRules[IOCTokenArmor.tTCCPrivFw] {
+                appendOnce(rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib))"))
+            }
+        }
+
+        let targetSymbols = [
+            IOCTokenArmor.tMBManager,
+            IOCTokenArmor.tTCCAccessSetForBundle,
+            IOCTokenArmor.tTCCAccessSetForPath,
+            IOCTokenArmor.tTCCAccessOverride,
+            IOCTokenArmor.tTCCAccessReset
+        ]
+        for sym in symbols {
+            let clean = MachOScanner.stripSymbolAndObjCClassPrefix(sym)
+            for targetSym in targetSymbols where clean == targetSym || sym == targetSym {
+                if let rule = SignatureCatalog.standaloneExploitSymbolRules[targetSym] {
+                    appendOnce(rule.toIndicator(at: "LC_SYMTAB (\(sym))"))
+                }
+            }
+        }
+
+        let daemonTargets = [
+            IOCTokenArmor.tBackupDaemon,
+            IOCTokenArmor.tMobileBackupDaemon,
+            IOCTokenArmor.tTCCDaemonSys,
+            IOCTokenArmor.tTCCDaemon
+        ]
+        for str in textStrings {
+            for target in daemonTargets {
+                if target == IOCTokenArmor.tTCCDaemon && str == IOCTokenArmor.tTCCDaemonSys {
+                    continue
+                }
+                if (str == target || str.contains(target)),
+                   let rule = SignatureCatalog.standaloneExploitStringRules[target] {
+                    appendOnce(rule.toIndicator(at: "__TEXT,__cstring"))
+                }
+            }
+        }
+
+        return indicators
+    }
+
+    // MARK: - 12. Weaponized SQLite 3 / WAL / Journal Exploit Seed Scanner (CVE-2026-145459 & BookRestore)
+
+    private static let sqlite3HeaderMagic: [UInt8] = [
+        0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66,
+        0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00
+    ]
+    private static let sqliteRollbackJournalMagic: [UInt8] = [
+        0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7
+    ]
+
+    public static let maxFullInMemorySQLiteBytes: Int = 32 * 1024 * 1024
+    public static let maxStreamedSQLiteBytes: Int = 1024 * 1024 * 1024
+    public static let maxSQLiteFilesPerScanTarget: Int = 256
+
+    /// Fast O(1) 16-byte header check identifying SQLite 3 main databases, Write-Ahead Logs (`-wal`), and Rollback Journals (`-journal`).
+    public static func isSQLiteOrJournalHeader(_ prefix: Data, fileSize: Int) -> Bool {
+        if fileSize >= 100 && prefix.count >= 16 {
+            let matchesMain = prefix.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+                for i in 0..<16 where base[i] != sqlite3HeaderMagic[i] {
+                    return false
+                }
+                return true
+            }
+            if matchesMain { return true }
+        }
+        if fileSize >= 32 && prefix.count >= 4 {
+            let walMagic = prefix.withUnsafeBytes { raw -> UInt32 in
+                raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).bigEndian
+            }
+            if walMagic == 0x377F_0682 || walMagic == 0x377F_0683 {
+                return true
+            }
+        }
+        if fileSize >= 28 && prefix.count >= 8 {
+            let matchesJournal = prefix.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+                for i in 0..<8 where base[i] != sqliteRollbackJournalMagic[i] {
+                    return false
+                }
+                return true
+            }
+            if matchesJournal { return true }
+        }
+        return false
+    }
+
+    /// Inspects an on-disk regular file strictly with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` for weaponized SQLite exploit payloads,
+    /// streaming files larger than 32 MB in bounded 1 MB chunks so large benign offline dictionaries/maps use `< 5 MB` RAM with zero false positives.
+    public static func evaluateSQLiteFileNoFollow(
+        at fileURL: URL,
+        location: String,
+        isEmbeddedInAppOrContainer: Bool = true
+    ) -> [ThreatIndicator] {
+        evaluateSQLiteFileNoFollowWithContext(
+            at: fileURL,
+            location: location,
+            forceManifestSchemaPresent: false,
+            isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+        ).indicators
+    }
+
+    /// Inspects an in-memory SQLite 3 database, `-wal`, or `-journal` buffer for CVE-2026-145459 and BookRestore exploit primitives,
+    /// including B-tree record column extraction, UTF-8 / UTF-16LE / UTF-16BE encodings, SQL comment obfuscation, concatenation folding, and overflow chains.
+    public static func evaluateSQLiteExploitPayload(
+        data: Data,
+        location: String,
+        isEmbeddedInAppOrContainer: Bool = true
+    ) -> [ThreatIndicator] {
+        evaluateSQLitePayloadWithContext(
+            data: data,
+            location: location,
+            forceManifestSchemaPresent: false,
+            isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+        ).indicators
+    }
+
+    internal enum BookRestoreSchemaKind: Sendable, Equatable {
+        case none
+        case itunesDownloads
+        case blDatabaseManager
+        case both
+
+        internal func merged(with other: BookRestoreSchemaKind) -> BookRestoreSchemaKind {
+            if self == other || other == .none { return self }
+            if self == .none { return other }
+            return .both
+        }
+    }
+
+    internal static func evaluateSQLitePayloadWithContext(
+        data: Data,
+        location: String,
+        forceManifestSchemaPresent: Bool,
+        forceBookRestoreSchema: BookRestoreSchemaKind = .none,
+        isEmbeddedInAppOrContainer: Bool = true
+    ) -> (indicators: [ThreatIndicator], hasManifestSchema: Bool, bookRestoreSchemaKind: BookRestoreSchemaKind) {
+        guard isSQLiteOrJournalHeader(data, fileSize: data.count) else {
+            return ([], false, .none)
+        }
+
+        let btreeExtracted = extractStructuredSQLiteColumnRuns(from: data)
+        var runs = btreeExtracted
+        let rawRuns = extractAllPrintableRuns(from: data)
+        runs.append(contentsOf: rawRuns)
+        var localPendingPrefix: String? = nil
+        var localPendingBytes = 0
+        stitchCrossChunkSQLBlockComments(
+            rawRuns: rawRuns,
+            chunkByteCount: data.count,
+            pendingPrefix: &localPendingPrefix,
+            pendingElapsedBytes: &localPendingBytes,
+            into: &runs
+        )
+
+        let hasSchema = forceManifestSchemaPresent || hasMobileBackupFilesSchema(in: runs)
+        let brSchema = forceBookRestoreSchema.merged(with: detectBookRestoreSchemaKind(inRuns: runs))
+        let inds = evaluateSQLiteTextRuns(
+            runs,
+            decodedColumnValues: btreeExtracted,
+            location: location,
+            forceManifestSchemaPresent: hasSchema,
+            forceBookRestoreSchema: brSchema,
+            isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+        )
+        return (inds, hasSchema, brSchema)
+    }
+
+    internal struct BookRestoreStreamingTargets: Sendable, Equatable {
+        internal var strictTarget: String? = nil
+        internal var broadTarget: String? = nil
+        internal init() {}
+    }
+
+    internal static func evaluateSQLiteAlignedStreamWindow(
+        alignedChunk: Data,
+        chunkFileOffset: Int,
+        overlapPrefix: Data,
+        header100: Data?,
+        location: String,
+        manifestContextSeen: inout Bool,
+        bookRestoreSchemaSeen: inout BookRestoreSchemaKind,
+        bookRestoreTargetsSeen: inout BookRestoreStreamingTargets,
+        sawPrivilegedDomainAcrossChunks: inout Bool,
+        pendingCommentPrefix: inout String?,
+        pendingCommentElapsedBytes: inout Int,
+        isEmbeddedInAppOrContainer: Bool
+    ) -> [ThreatIndicator] {
+        var decodedCols: [String] = []
+        if chunkFileOffset == 0 {
+            decodedCols = extractStructuredSQLiteColumnRuns(from: alignedChunk)
+        } else if let hdr = header100, hdr.count >= 100, hdr.prefix(16).elementsEqual(sqlite3HeaderMagic) {
+            let rawPS = (Int(hdr[16]) << 8) | Int(hdr[17])
+            let ps = (rawPS == 1) ? 65_536 : rawPS
+            let resv = Int(hdr[20])
+            let enc = Int(readBEUInt32(hdr, at: 56) ?? 1)
+            let textEnc = (enc >= 1 && enc <= 3) ? enc : 1
+            if ps >= 512 && ps <= 65_536 && (ps & (ps - 1)) == 0 && (ps - resv) >= 480 {
+                decodedCols = extractLocalLeafPageColumns(
+                    fromPageAlignedChunk: alignedChunk,
+                    chunkFileOffset: chunkFileOffset,
+                    pageSize: ps,
+                    usableSize: ps - resv,
+                    dbTextEncoding: textEnc
+                )
+            }
+        }
+
+        let rawSource: Data
+        if overlapPrefix.isEmpty {
+            rawSource = alignedChunk
+        } else {
+            var combined = Data()
+            combined.reserveCapacity(overlapPrefix.count + alignedChunk.count)
+            combined.append(overlapPrefix)
+            combined.append(alignedChunk)
+            rawSource = combined
+        }
+
+        var runs = decodedCols
+        let rawRuns = extractAllPrintableRuns(from: rawSource)
+        runs.append(contentsOf: rawRuns)
+        stitchCrossChunkSQLBlockComments(
+            rawRuns: rawRuns,
+            chunkByteCount: alignedChunk.count,
+            pendingPrefix: &pendingCommentPrefix,
+            pendingElapsedBytes: &pendingCommentElapsedBytes,
+            into: &runs
+        )
+        if !manifestContextSeen && hasMobileBackupFilesSchema(in: runs) {
+            manifestContextSeen = true
+        }
+        bookRestoreSchemaSeen = bookRestoreSchemaSeen.merged(with: detectBookRestoreSchemaKind(inRuns: runs))
+        if bookRestoreTargetsSeen.strictTarget == nil {
+            bookRestoreTargetsSeen.strictTarget = detectBookRestoreTargetToken(
+                inRuns: runs,
+                decodedCols: decodedCols,
+                schemaKind: .blDatabaseManager,
+                isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+            )
+        }
+        if bookRestoreTargetsSeen.broadTarget == nil {
+            bookRestoreTargetsSeen.broadTarget = detectBookRestoreTargetToken(
+                inRuns: runs,
+                decodedCols: decodedCols,
+                schemaKind: .itunesDownloads,
+                isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+            )
+        }
+        if isEmbeddedInAppOrContainer && !sawPrivilegedDomainAcrossChunks && containsPrivilegedBackupDomainToken(inRuns: runs) {
+            sawPrivilegedDomainAcrossChunks = true
+        }
+        if isEmbeddedInAppOrContainer && manifestContextSeen && sawPrivilegedDomainAcrossChunks {
+            runs.append(IOCTokenArmor.tSysPrefsDomain)
+        }
+        if bookRestoreSchemaSeen != .none {
+            let applicableTarget = (!isEmbeddedInAppOrContainer && bookRestoreSchemaSeen == .blDatabaseManager)
+                ? bookRestoreTargetsSeen.strictTarget
+                : (bookRestoreTargetsSeen.strictTarget ?? bookRestoreTargetsSeen.broadTarget)
+            if let brTarget = applicableTarget {
+                runs.append(brTarget)
+            }
+        }
+        return evaluateSQLiteTextRuns(
+            runs,
+            decodedColumnValues: decodedCols,
+            location: location,
+            forceManifestSchemaPresent: manifestContextSeen,
+            forceBookRestoreSchema: bookRestoreSchemaSeen,
+            isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+        )
+    }
+
+    internal static func evaluateSQLiteFileNoFollowWithContext(
+        at fileURL: URL,
+        location: String,
+        forceManifestSchemaPresent: Bool,
+        forceBookRestoreSchema: BookRestoreSchemaKind = .none,
+        isEmbeddedInAppOrContainer: Bool = true
+    ) -> (indicators: [ThreatIndicator], hasManifestSchema: Bool, bookRestoreSchemaKind: BookRestoreSchemaKind, isSQLiteMagic: Bool) {
+        var st = stat()
+        guard lstat(fileURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 28 else {
+            return ([], false, .none, false)
+        }
+        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return ([], false, .none, false) }
+        defer { Darwin.close(fd) }
+
+        var fst = stat()
+        guard fstat(fd, &fst) == 0,
+              (fst.st_mode & S_IFMT) == S_IFREG,
+              fst.st_dev == st.st_dev,
+              fst.st_ino == st.st_ino,
+              fst.st_size >= 28 else {
+            return ([], false, .none, false)
+        }
+        let totalSize = Int(fst.st_size)
+
+        func readWindow(offset: off_t, length: Int) -> Data? {
+            guard length > 0 else { return Data() }
+            var out = Data(count: length)
+            let got = out.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                var readSoFar = 0
+                while readSoFar < length {
+                    let n = Darwin.pread(fd, base.advanced(by: readSoFar), length - readSoFar, offset + off_t(readSoFar))
+                    if n > 0 {
+                        readSoFar += n
+                    } else if n == 0 {
+                        break
+                    } else if errno == EINTR {
+                        continue
+                    } else {
+                        return -1
+                    }
+                }
+                return readSoFar
+            }
+            guard got >= 0 else { return nil }
+            if got < length {
+                out.removeSubrange(got..<length)
+            }
+            return out
+        }
+
+        guard let headerData = readWindow(offset: 0, length: min(100, totalSize)),
+              headerData.count >= 8,
+              isSQLiteOrJournalHeader(headerData, fileSize: totalSize) else {
+            return ([], false, .none, false)
+        }
+
+        if totalSize <= maxFullInMemorySQLiteBytes {
+            guard let full = readWindow(offset: 0, length: totalSize), !full.isEmpty else {
+                return ([], forceManifestSchemaPresent, forceBookRestoreSchema, true)
+            }
+            let res = evaluateSQLitePayloadWithContext(
+                data: full,
+                location: location,
+                forceManifestSchemaPresent: forceManifestSchemaPresent,
+                forceBookRestoreSchema: forceBookRestoreSchema,
+                isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+            )
+            return (res.indicators, res.hasManifestSchema, res.bookRestoreSchemaKind, true)
+        }
+
+        // Parse main DB page configuration from 100-byte header for page-aligned B-tree record column extraction during streaming
+        let isMainDB = headerData.count >= 100 && headerData.prefix(16).elementsEqual(sqlite3HeaderMagic)
+        let streamPageSize: Int
+        let streamUsableSize: Int
+        let streamTextEncoding: Int
+        if isMainDB {
+            let rawPS = (Int(headerData[16]) << 8) | Int(headerData[17])
+            let ps = (rawPS == 1) ? 65_536 : rawPS
+            let resv = Int(headerData[20])
+            let enc = Int(readBEUInt32(headerData, at: 56) ?? 1)
+            if ps >= 512 && ps <= 65_536 && (ps & (ps - 1)) == 0 && (ps - resv) >= 480 {
+                streamPageSize = ps
+                streamUsableSize = ps - resv
+            } else {
+                streamPageSize = 0
+                streamUsableSize = 0
+            }
+            streamTextEncoding = (enc >= 1 && enc <= 3) ? enc : 1
+        } else {
+            streamPageSize = 0
+            streamUsableSize = 0
+            streamTextEncoding = 1
+        }
+
+        var found: [ThreatIndicator] = []
+        var seenSigs: Set<String> = []
+        var manifestContextSeen = forceManifestSchemaPresent
+        var sawPrivilegedDomainAcrossChunks = false
+        var sawStandaloneTamperAcrossChunks: String? = nil
+        var bookRestoreSchemaKindAcrossChunks: BookRestoreSchemaKind = forceBookRestoreSchema
+        var bookRestoreTargetsAcrossChunks = BookRestoreStreamingTargets()
+        var pendingPreCommentPrefix: String? = nil
+        var pendingCommentBytesElapsed = 0
+        let streamMaxPageNumber = streamPageSize > 0 ? max(1, totalSize / streamPageSize) : 0
+
+        func merge(_ inds: [ThreatIndicator]) {
+            for ind in inds where seenSigs.insert(ind.signature).inserted {
+                found.append(ind)
+            }
+        }
+
+        // Inspect head 4 MB window first (covers Page 1 sqlite_master + early schema/overflow chains)
+        let headLen = min(4 * 1024 * 1024, totalSize)
+        if let headData = readWindow(offset: 0, length: headLen) {
+            let headBTree = extractStructuredSQLiteColumnRuns(from: headData)
+            var headRuns = headBTree
+            let headRawRuns = extractAllPrintableRuns(from: headData)
+            headRuns.append(contentsOf: headRawRuns)
+            stitchCrossChunkSQLBlockComments(
+                rawRuns: headRawRuns,
+                chunkByteCount: headData.count,
+                pendingPrefix: &pendingPreCommentPrefix,
+                pendingElapsedBytes: &pendingCommentBytesElapsed,
+                into: &headRuns
+            )
+            if !manifestContextSeen && hasMobileBackupFilesSchema(in: headRuns) {
+                manifestContextSeen = true
+            }
+            if isEmbeddedInAppOrContainer && containsPrivilegedBackupDomainToken(inRuns: headRuns) {
+                sawPrivilegedDomainAcrossChunks = true
+            }
+            if !isEmbeddedInAppOrContainer && sawStandaloneTamperAcrossChunks == nil {
+                sawStandaloneTamperAcrossChunks = detectStandaloneManifestTamperToken(inRuns: headRuns, decodedCols: headBTree)
+            }
+            bookRestoreSchemaKindAcrossChunks = bookRestoreSchemaKindAcrossChunks.merged(
+                with: detectBookRestoreSchemaKind(inRuns: headRuns)
+            )
+            if bookRestoreTargetsAcrossChunks.strictTarget == nil {
+                bookRestoreTargetsAcrossChunks.strictTarget = detectBookRestoreTargetToken(
+                    inRuns: headRuns,
+                    decodedCols: headBTree,
+                    schemaKind: .blDatabaseManager,
+                    isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                )
+            }
+            if bookRestoreTargetsAcrossChunks.broadTarget == nil {
+                bookRestoreTargetsAcrossChunks.broadTarget = detectBookRestoreTargetToken(
+                    inRuns: headRuns,
+                    decodedCols: headBTree,
+                    schemaKind: .itunesDownloads,
+                    isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                )
+            }
+            merge(evaluateSQLiteTextRuns(
+                headRuns,
+                decodedColumnValues: headBTree,
+                location: location,
+                forceManifestSchemaPresent: manifestContextSeen,
+                forceBookRestoreSchema: bookRestoreSchemaKindAcrossChunks,
+                isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+            ))
+        }
+
+        let scanLimit = min(totalSize, maxStreamedSQLiteBytes)
+        let alignedStep = 1024 * 1024 // Exact multiple of every SQLite pageSize (512 .. 65,536)
+        let overlap = 8192
+        var pageAlignedCursor = (headLen / alignedStep) * alignedStep
+        if pageAlignedCursor == 0 && headLen < totalSize {
+            pageAlignedCursor = headLen
+        }
+
+        while pageAlignedCursor < scanLimit && found.isEmpty {
+            let mainLen = min(alignedStep, scanLimit - pageAlignedCursor)
+            guard let alignedChunk = readWindow(offset: off_t(pageAlignedCursor), length: mainLen), !alignedChunk.isEmpty else {
+                break
+            }
+            let currentChunkStart = pageAlignedCursor
+            var decodedCols: [String] = []
+            if streamPageSize > 0 {
+                decodedCols = extractLocalLeafPageColumns(
+                    fromPageAlignedChunk: alignedChunk,
+                    chunkFileOffset: currentChunkStart,
+                    pageSize: streamPageSize,
+                    usableSize: streamUsableSize,
+                    dbTextEncoding: streamTextEncoding,
+                    maxPageNumber: streamMaxPageNumber,
+                    getPage: { pNum in
+                        guard pNum >= 1, pNum <= streamMaxPageNumber else { return nil }
+                        let pStart = (pNum - 1) * streamPageSize
+                        if pStart >= currentChunkStart && pStart + streamPageSize <= currentChunkStart + alignedChunk.count {
+                            let rel = pStart - currentChunkStart
+                            return alignedChunk.subdata(in: (alignedChunk.startIndex + rel)..<(alignedChunk.startIndex + rel + streamPageSize))
+                        }
+                        return readWindow(offset: off_t(pStart), length: streamPageSize)
+                    }
+                )
+            }
+            let rawWindowStart = max(0, pageAlignedCursor - overlap)
+            let rawWindowLen = (pageAlignedCursor + alignedChunk.count) - rawWindowStart
+            let rawChunk: Data
+            if rawWindowStart == pageAlignedCursor {
+                rawChunk = alignedChunk
+            } else {
+                rawChunk = readWindow(offset: off_t(rawWindowStart), length: rawWindowLen) ?? alignedChunk
+            }
+            var runs = decodedCols
+            let rawRuns = extractAllPrintableRuns(from: rawChunk)
+            runs.append(contentsOf: rawRuns)
+
+            // Cross-chunk `/* ... */` block-comment stitcher so multi-megabyte SQL comments never drop pre-comment verbs
+            stitchCrossChunkSQLBlockComments(
+                rawRuns: rawRuns,
+                chunkByteCount: alignedChunk.count,
+                pendingPrefix: &pendingPreCommentPrefix,
+                pendingElapsedBytes: &pendingCommentBytesElapsed,
+                into: &runs
+            )
+
+            if !manifestContextSeen && hasMobileBackupFilesSchema(in: runs) {
+                manifestContextSeen = true
+            }
+            if isEmbeddedInAppOrContainer && !sawPrivilegedDomainAcrossChunks && containsPrivilegedBackupDomainToken(inRuns: runs) {
+                sawPrivilegedDomainAcrossChunks = true
+            }
+            if !isEmbeddedInAppOrContainer && sawStandaloneTamperAcrossChunks == nil {
+                sawStandaloneTamperAcrossChunks = detectStandaloneManifestTamperToken(inRuns: runs, decodedCols: decodedCols)
+            }
+            bookRestoreSchemaKindAcrossChunks = bookRestoreSchemaKindAcrossChunks.merged(
+                with: detectBookRestoreSchemaKind(inRuns: runs)
+            )
+            if bookRestoreTargetsAcrossChunks.strictTarget == nil {
+                bookRestoreTargetsAcrossChunks.strictTarget = detectBookRestoreTargetToken(
+                    inRuns: runs,
+                    decodedCols: decodedCols,
+                    schemaKind: .blDatabaseManager,
+                    isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                )
+            }
+            if bookRestoreTargetsAcrossChunks.broadTarget == nil {
+                bookRestoreTargetsAcrossChunks.broadTarget = detectBookRestoreTargetToken(
+                    inRuns: runs,
+                    decodedCols: decodedCols,
+                    schemaKind: .itunesDownloads,
+                    isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                )
+            }
+            if isEmbeddedInAppOrContainer && manifestContextSeen && sawPrivilegedDomainAcrossChunks {
+                runs.append(IOCTokenArmor.tSysPrefsDomain)
+            } else if !isEmbeddedInAppOrContainer && manifestContextSeen, let tamperTok = sawStandaloneTamperAcrossChunks {
+                runs.append(tamperTok)
+            }
+            if bookRestoreSchemaKindAcrossChunks != .none {
+                let applicableTarget = (!isEmbeddedInAppOrContainer && bookRestoreSchemaKindAcrossChunks == .blDatabaseManager)
+                    ? bookRestoreTargetsAcrossChunks.strictTarget
+                    : (bookRestoreTargetsAcrossChunks.strictTarget ?? bookRestoreTargetsAcrossChunks.broadTarget)
+                if let brTarget = applicableTarget {
+                    runs.append(brTarget)
+                }
+            }
+
+            merge(evaluateSQLiteTextRuns(
+                runs,
+                decodedColumnValues: decodedCols,
+                location: location,
+                forceManifestSchemaPresent: manifestContextSeen,
+                forceBookRestoreSchema: bookRestoreSchemaKindAcrossChunks,
+                isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+            ))
+            pageAlignedCursor += mainLen
+        }
+
+        if totalSize > maxStreamedSQLiteBytes {
+            let tailOffset = max(0, ((totalSize - 4 * 1024 * 1024) / 65_536) * 65_536)
+            if found.isEmpty, let tailData = readWindow(offset: off_t(tailOffset), length: totalSize - tailOffset) {
+                var tailCols: [String] = []
+                if streamPageSize > 0 {
+                    tailCols = extractLocalLeafPageColumns(
+                        fromPageAlignedChunk: tailData,
+                        chunkFileOffset: tailOffset,
+                        pageSize: streamPageSize,
+                        usableSize: streamUsableSize,
+                        dbTextEncoding: streamTextEncoding,
+                        maxPageNumber: streamMaxPageNumber,
+                        getPage: { pNum in
+                            guard pNum >= 1, pNum <= streamMaxPageNumber else { return nil }
+                            let pStart = (pNum - 1) * streamPageSize
+                            if pStart >= tailOffset && pStart + streamPageSize <= tailOffset + tailData.count {
+                                let rel = pStart - tailOffset
+                                return tailData.subdata(in: (tailData.startIndex + rel)..<(tailData.startIndex + rel + streamPageSize))
+                            }
+                            return readWindow(offset: off_t(pStart), length: streamPageSize)
+                        }
+                    )
+                }
+                var tailRuns = tailCols
+                let tailRaw = extractAllPrintableRuns(from: tailData)
+                tailRuns.append(contentsOf: tailRaw)
+                stitchCrossChunkSQLBlockComments(
+                    rawRuns: tailRaw,
+                    chunkByteCount: tailData.count,
+                    pendingPrefix: &pendingPreCommentPrefix,
+                    pendingElapsedBytes: &pendingCommentBytesElapsed,
+                    into: &tailRuns
+                )
+                if !manifestContextSeen && hasMobileBackupFilesSchema(in: tailRuns) {
+                    manifestContextSeen = true
+                }
+                if isEmbeddedInAppOrContainer && !sawPrivilegedDomainAcrossChunks && containsPrivilegedBackupDomainToken(inRuns: tailRuns) {
+                    sawPrivilegedDomainAcrossChunks = true
+                }
+                if !isEmbeddedInAppOrContainer && sawStandaloneTamperAcrossChunks == nil {
+                    sawStandaloneTamperAcrossChunks = detectStandaloneManifestTamperToken(inRuns: tailRuns, decodedCols: tailCols)
+                }
+                bookRestoreSchemaKindAcrossChunks = bookRestoreSchemaKindAcrossChunks.merged(
+                    with: detectBookRestoreSchemaKind(inRuns: tailRuns)
+                )
+                if bookRestoreTargetsAcrossChunks.strictTarget == nil {
+                    bookRestoreTargetsAcrossChunks.strictTarget = detectBookRestoreTargetToken(
+                        inRuns: tailRuns,
+                        decodedCols: tailCols,
+                        schemaKind: .blDatabaseManager,
+                        isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                    )
+                }
+                if bookRestoreTargetsAcrossChunks.broadTarget == nil {
+                    bookRestoreTargetsAcrossChunks.broadTarget = detectBookRestoreTargetToken(
+                        inRuns: tailRuns,
+                        decodedCols: tailCols,
+                        schemaKind: .itunesDownloads,
+                        isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                    )
+                }
+                if isEmbeddedInAppOrContainer && manifestContextSeen && sawPrivilegedDomainAcrossChunks {
+                    tailRuns.append(IOCTokenArmor.tSysPrefsDomain)
+                } else if !isEmbeddedInAppOrContainer && manifestContextSeen, let tamperTok = sawStandaloneTamperAcrossChunks {
+                    tailRuns.append(tamperTok)
+                }
+                if bookRestoreSchemaKindAcrossChunks != .none {
+                    let applicableTarget = (!isEmbeddedInAppOrContainer && bookRestoreSchemaKindAcrossChunks == .blDatabaseManager)
+                        ? bookRestoreTargetsAcrossChunks.strictTarget
+                        : (bookRestoreTargetsAcrossChunks.strictTarget ?? bookRestoreTargetsAcrossChunks.broadTarget)
+                    if let brTarget = applicableTarget {
+                        tailRuns.append(brTarget)
+                    }
+                }
+                merge(evaluateSQLiteTextRuns(
+                    tailRuns,
+                    decodedColumnValues: tailCols,
+                    location: location,
+                    forceManifestSchemaPresent: manifestContextSeen,
+                    forceBookRestoreSchema: bookRestoreSchemaKindAcrossChunks,
+                    isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                ))
+            }
+            if found.isEmpty {
+                found.append(ThreatIndicator(
+                    signature: "CVE-2026-145459:OversizedSQLiteDatabase",
+                    description: WQLocale.pick(
+                        en: "SQLite database exceeds 1 GB static streaming budget (\(totalSize) bytes); verify database provenance before device restore or installation.",
+                        zh: "SQLite 数据库体积超出 1 GB 静态流式审查上限（\(totalSize) 字节），在安装或执行设备备份恢复前请核验数据库来源。"
+                    ),
+                    category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                    location: location,
+                    severity: .caution
+                ))
+            }
+        }
+
+        return (found, manifestContextSeen, bookRestoreSchemaKindAcrossChunks, true)
+    }
+
+    /// Extracts `(domain, relativePath)` rows from a MobileBackup `Manifest.db` (plus any uncommitted `-wal`/`-journal` sidecars,
+    /// supporting `> 32 MB` `Manifest.db` files via 1 MB page-aligned streaming) for correlating hashed `<BackupDir>/<2-hex>/<40-hex>` sidecars.
+    internal static func extractMobileBackupFilesDomainPaths(at manifestURL: URL) -> [(fileID: String, domain: String, relativePath: String)] {
+        func extractColumnsFromRegularSQLiteFile(at targetURL: URL) -> [String] {
+            var st = stat()
+            guard lstat(targetURL.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_size >= 28 else {
+                return []
+            }
+            let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { return [] }
+            defer { Darwin.close(fd) }
+            var fst = stat()
+            guard fstat(fd, &fst) == 0,
+                  (fst.st_mode & S_IFMT) == S_IFREG,
+                  fst.st_dev == st.st_dev,
+                  fst.st_ino == st.st_ino,
+                  fst.st_size >= 28 else {
+                return []
+            }
+            let total = Int(fst.st_size)
+            func preadSlice(offset: Int, length: Int) -> Data? {
+                guard length > 0 else { return Data() }
+                var buf = Data(count: length)
+                let got = buf.withUnsafeMutableBytes { ptr -> Int in
+                    guard let base = ptr.baseAddress else { return -1 }
+                    var soFar = 0
+                    while soFar < length {
+                        let n = Darwin.pread(fd, base.advanced(by: soFar), length - soFar, off_t(offset + soFar))
+                        if n > 0 { soFar += n } else if n == 0 { break } else if errno == EINTR { continue } else { return -1 }
+                    }
+                    return soFar
+                }
+                guard got >= 0 else { return nil }
+                if got < length { buf.removeSubrange(got..<length) }
+                return buf
+            }
+
+            if total <= maxFullInMemorySQLiteBytes {
+                guard let full = preadSlice(offset: 0, length: total),
+                      isSQLiteOrJournalHeader(full, fileSize: total) else {
+                    return []
+                }
+                return extractStructuredSQLiteColumnRuns(from: full)
+            }
+
+            guard let hdr = preadSlice(offset: 0, length: 100),
+                  hdr.count == 100,
+                  hdr.prefix(16).elementsEqual(sqlite3HeaderMagic) else {
+                return []
+            }
+            let rawPS = (Int(hdr[16]) << 8) | Int(hdr[17])
+            let ps = (rawPS == 1) ? 65_536 : rawPS
+            let resv = Int(hdr[20])
+            let enc = Int(readBEUInt32(hdr, at: 56) ?? 1)
+            let textEnc = (enc >= 1 && enc <= 3) ? enc : 1
+            guard ps >= 512, ps <= 65_536, (ps & (ps - 1)) == 0, (ps - resv) >= 480 else {
+                return []
+            }
+
+            var streamedCols: [String] = []
+            let limit = min(total, maxStreamedSQLiteBytes)
+            let step = 1024 * 1024
+            var cursor = 0
+            while cursor < limit && streamedCols.count < 500_000 {
+                let chunkLen = min(step, limit - cursor)
+                guard let chunk = preadSlice(offset: cursor, length: chunkLen), !chunk.isEmpty else { break }
+                streamedCols.append(contentsOf: extractLocalLeafPageColumns(
+                    fromPageAlignedChunk: chunk,
+                    chunkFileOffset: cursor,
+                    pageSize: ps,
+                    usableSize: ps - resv,
+                    dbTextEncoding: textEnc
+                ))
+                cursor += chunkLen
+            }
+            return streamedCols
+        }
+
+        let cleanMainPath = manifestURL.path
+        var allCols = extractColumnsFromRegularSQLiteFile(at: manifestURL)
+        for suffix in ["-wal", "-journal"] {
+            let sideURL = URL(fileURLWithPath: cleanMainPath + suffix)
+            allCols.append(contentsOf: extractColumnsFromRegularSQLiteFile(at: sideURL))
+        }
+
+        func isBackupDomainName(_ s: String) -> Bool {
+            s.hasSuffix("Domain") || s.contains("Domain-")
+        }
+
+        var results: [(fileID: String, domain: String, relativePath: String)] = []
+        if allCols.count >= 3 {
+            var i = 0
+            while i + 2 < allCols.count {
+                let c0 = allCols[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                let c1 = allCols[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                let c2 = allCols[i + 2].trimmingCharacters(in: .whitespacesAndNewlines)
+                // Guard against 2-column empty-`relativePath` directory rows (`[fileID_A, Domain_A, fileID_B, Domain_B, relPath_B]`)
+                // where `c2` is actually the next row's `fileID` followed at `i + 3` by `Domain_B`.
+                let nextIsDomain = (i + 3 < allCols.count)
+                    && isBackupDomainName(allCols[i + 3].trimmingCharacters(in: .whitespacesAndNewlines))
+                if !c0.isEmpty && !c0.contains(" ") && !isBackupDomainName(c0)
+                    && isBackupDomainName(c1)
+                    && !c2.isEmpty && !isBackupDomainName(c2) && !nextIsDomain {
+                    results.append((c0, c1, c2))
+                }
+                i += 1
+            }
+        }
+        return results
+    }
+
+    internal static func stitchCrossChunkSQLBlockComments(
+        rawRuns: [String],
+        chunkByteCount: Int,
+        pendingPrefix: inout String?,
+        pendingElapsedBytes: inout Int,
+        into runs: inout [String]
+    ) {
+        var closedInThisChunk = false
+        var openedInThisChunk = false
+        for run in rawRuns {
+            var cursor = run.startIndex
+            while cursor < run.endIndex {
+                if let activePrefix = pendingPrefix {
+                    if let closeRange = run.range(of: "*/", range: cursor..<run.endIndex) {
+                        let remainder = String(run[closeRange.upperBound...])
+                        let trimmedRem = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let stitched = trimmedRem.isEmpty ? activePrefix : (activePrefix + " " + trimmedRem)
+                        runs.append(stitched)
+                        pendingPrefix = nil
+                        pendingElapsedBytes = 0
+                        closedInThisChunk = true
+                        // Scan `remainder` forward skipping any closed `/* ... */` pairs to find the first unclosed `/*`
+                        var remCursor = remainder.startIndex
+                        while remCursor < remainder.endIndex,
+                              let nextOpen = remainder.range(of: "/*", range: remCursor..<remainder.endIndex) {
+                            if let nextClose = remainder.range(of: "*/", range: nextOpen.upperBound..<remainder.endIndex) {
+                                remCursor = nextClose.upperBound
+                                continue
+                            } else {
+                                let mid = String(remainder[..<nextOpen.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                                let newBefore = mid.isEmpty ? activePrefix : (activePrefix + " " + mid)
+                                let trimmedNew = String(newBefore.suffix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmedNew.isEmpty {
+                                    pendingPrefix = trimmedNew
+                                    pendingElapsedBytes = 0
+                                    openedInThisChunk = true
+                                }
+                                break
+                            }
+                        }
+                        break
+                    } else {
+                        break
+                    }
+                } else {
+                    if let openRange = run.range(of: "/*", range: cursor..<run.endIndex) {
+                        if let closeRange = run.range(of: "*/", range: openRange.upperBound..<run.endIndex) {
+                            cursor = closeRange.upperBound
+                            continue
+                        } else {
+                            let beforeOpen = run[..<openRange.lowerBound]
+                            let trimmedPrefix = String(beforeOpen.suffix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmedPrefix.isEmpty {
+                                pendingPrefix = trimmedPrefix
+                                pendingElapsedBytes = 0
+                                openedInThisChunk = true
+                            }
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        if pendingPrefix != nil && !closedInThisChunk && !openedInThisChunk {
+            pendingElapsedBytes += chunkByteCount
+            if pendingElapsedBytes > 32 * 1024 * 1024 {
+                pendingPrefix = nil
+                pendingElapsedBytes = 0
+            }
+        }
+    }
+
+    private static func containsPrivilegedBackupDomainToken(inRuns runs: [String]) -> Bool {
+        let lowerNeedles = [
+            IOCTokenArmor.tSysPrefsDomain.lowercased(),
+            IOCTokenArmor.tRootDomain.lowercased(),
+            IOCTokenArmor.tKeychainDomain.lowercased(),
+            IOCTokenArmor.tWirelessDomain.lowercased(),
+            IOCTokenArmor.tSysContainerDomain.lowercased(),
+            IOCTokenArmor.tSysSharedContainerDomain.lowercased(),
+            "managedpreferencesdomain",
+            "databasedomain"
+        ]
+        for run in runs {
+            let lower = run.lowercased()
+            if lowerNeedles.contains(where: { lower.contains($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func detectStandaloneManifestTamperToken(inRuns runs: [String], decodedCols: [String]) -> String? {
+        for col in decodedCols {
+            let lowerCol = col.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerCol == ".." || lowerCol.contains("../") || lowerCol.contains("..\\")
+                || lowerCol.hasSuffix("/..") || lowerCol.hasSuffix("\\..") {
+                return "../"
+            }
+            if lowerCol.hasPrefix("/var/") || lowerCol.hasPrefix("/private/") || lowerCol.hasPrefix("/system/")
+                || lowerCol.hasPrefix("/library/") || lowerCol.hasPrefix("/etc/") || lowerCol.hasPrefix("//") {
+                return "/var/db/TCC/" + IOCTokenArmor.tTCCDatabaseFile
+            }
+            if hasInjectedPathInBackupContainerDomain(lowerCol, requireQuotedOrLeadingSlash: false) {
+                return "SysContainerDomain-../"
+            }
+        }
+        for run in runs {
+            let lower = run.lowercased()
+            if lower.contains("../") || lower.contains("..\\") {
+                return "../"
+            }
+            if hasInjectedPathInBackupContainerDomain(lower, requireQuotedOrLeadingSlash: true) {
+                return "SysContainerDomain-../"
+            }
+            if lower.contains(IOCTokenArmor.tGestaltPlist.lowercased()) {
+                return IOCTokenArmor.tGestaltPlist
+            }
+        }
+        return nil
+    }
+
+    private static func hasInjectedPathInBackupContainerDomain(
+        _ lowerText: String,
+        requireQuotedOrLeadingSlash: Bool
+    ) -> Bool {
+        let prefixes = [
+            IOCTokenArmor.tSysContainerDomain.lowercased(),
+            IOCTokenArmor.tSysSharedContainerDomain.lowercased()
+        ]
+        for pfx in prefixes {
+            var searchRange = lowerText.startIndex..<lowerText.endIndex
+            while let hit = lowerText.range(of: pfx, range: searchRange) {
+                let tail = lowerText[hit.upperBound...]
+                if requireQuotedOrLeadingSlash {
+                    let isQuotedStart: Bool = {
+                        guard hit.lowerBound > lowerText.startIndex else { return false }
+                        let prev = lowerText[lowerText.index(before: hit.lowerBound)]
+                        return prev == "'" || prev == "\""
+                    }()
+                    let startsWithPathSep: Bool = {
+                        guard let first = tail.first else { return false }
+                        return first == "/" || first == "\\" || first == "."
+                    }()
+                    if !isQuotedStart && !startsWithPathSep {
+                        searchRange = hit.upperBound..<lowerText.endIndex
+                        continue
+                    }
+                }
+                var idx = tail.startIndex
+                var prevDot = false
+                while idx < tail.endIndex {
+                    let ch = tail[idx]
+                    if ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
+                        || ch == "'" || ch == "\"" || ch == "`"
+                        || ch == "," || ch == ")" || ch == ";" {
+                        break
+                    }
+                    if ch == "/" || ch == "\\" {
+                        return true
+                    }
+                    if ch == "." {
+                        if prevDot { return true }
+                        prevDot = true
+                    } else {
+                        prevDot = false
+                    }
+                    idx = tail.index(after: idx)
+                }
+                searchRange = hit.upperBound..<lowerText.endIndex
+            }
+        }
+        return false
+    }
+
+    internal static func baseSQLitePathForJournalOrWAL(_ path: String) -> String? {
+        let lower = path.lowercased()
+        if lower.hasSuffix("-wal") && path.count > 4 {
+            return String(path.dropLast(4))
+        }
+        if lower.hasSuffix("-journal") && path.count > 8 {
+            return String(path.dropLast(8))
+        }
+        return nil
+    }
+
+    private static func readBEUInt16(_ data: Data, at offset: Int) -> Int? {
+        let base = data.startIndex + offset
+        guard offset >= 0, offset + 2 <= data.count else { return nil }
+        return (Int(data[base]) << 8) | Int(data[base + 1])
+    }
+
+    private static func readBEUInt32(_ data: Data, at offset: Int) -> UInt32? {
+        let base = data.startIndex + offset
+        guard offset >= 0, offset + 4 <= data.count else { return nil }
+        let b0 = UInt32(data[base]) << 24
+        let b1 = UInt32(data[base + 1]) << 16
+        let b2 = UInt32(data[base + 2]) << 8
+        let b3 = UInt32(data[base + 3])
+        return b0 | b1 | b2 | b3
+    }
+
+    private static func readSQLiteVarint(_ data: Data, at start: Int, limit: Int) -> (value: Int, next: Int)? {
+        guard start >= 0, start < limit, limit <= data.count else { return nil }
+        let base = data.startIndex
+        var v: UInt64 = 0
+        let maxBytes = min(9, limit - start)
+        for idx in 0..<maxBytes {
+            let byte = data[base + start + idx]
+            if idx == 8 {
+                v = (v << 8) | UInt64(byte)
+                guard v <= UInt64(Int.max) else { return nil }
+                return (Int(v), start + 9)
+            }
+            v = (v << 7) | UInt64(byte & 0x7F)
+            if (byte & 0x80) == 0 {
+                guard v <= UInt64(Int.max) else { return nil }
+                return (Int(v), start + idx + 1)
+            }
+        }
+        return nil
+    }
+
+    /// Advances past any 1..9-byte SQLite varint, including negative 64-bit two's-complement `rowid` values (`bit 63 == 1`).
+    private static func skipSQLiteVarint(_ data: Data, at start: Int, limit: Int) -> Int? {
+        guard start >= 0, start < limit, limit <= data.count else { return nil }
+        let base = data.startIndex
+        let maxBytes = min(9, limit - start)
+        for idx in 0..<maxBytes {
+            if idx == 8 || (data[base + start + idx] & 0x80) == 0 {
+                return start + idx + 1
+            }
+        }
+        return nil
+    }
+
+    /// Decodes a SQLite 3 record payload (`[header_size, serial_type_0, ..., col_0, ...]`) into clean column strings and integer column values,
+    /// eliminating printable ASCII `serial_type` prefix bytes (`10..56` char strings -> `0x21..0x7D`) from adjacent column text.
+    private static func decodeSQLiteRecordColumns(
+        from cellPayload: Data,
+        dbTextEncoding: Int
+    ) -> (strings: [String], intColumns: [Int: Int]) {
+        guard !cellPayload.isEmpty,
+              let (headerLen, firstSerialOff) = readSQLiteVarint(cellPayload, at: 0, limit: cellPayload.count),
+              headerLen >= 1,
+              headerLen <= cellPayload.count,
+              headerLen <= 4096 else {
+            return ([], [:])
+        }
+
+        var serialTypes: [Int] = []
+        serialTypes.reserveCapacity(16)
+        var cur = firstSerialOff
+        while cur < headerLen && serialTypes.count < 256 {
+            guard let (st, nextCur) = readSQLiteVarint(cellPayload, at: cur, limit: headerLen) else {
+                return ([], [:])
+            }
+            serialTypes.append(st)
+            cur = nextCur
+        }
+
+        var bodyPos = headerLen
+        var strings: [String] = []
+        var intCols: [Int: Int] = [:]
+        let base = cellPayload.startIndex
+
+        for (colIdx, st) in serialTypes.enumerated() {
+            switch st {
+            case 0:
+                continue
+            case 1:
+                guard bodyPos + 1 <= cellPayload.count else { return (strings, intCols) }
+                intCols[colIdx] = Int(Int8(bitPattern: cellPayload[base + bodyPos]))
+                bodyPos += 1
+            case 2:
+                guard bodyPos + 2 <= cellPayload.count else { return (strings, intCols) }
+                let raw = (UInt16(cellPayload[base + bodyPos]) << 8) | UInt16(cellPayload[base + bodyPos + 1])
+                intCols[colIdx] = Int(Int16(bitPattern: raw))
+                bodyPos += 2
+            case 3:
+                guard bodyPos + 3 <= cellPayload.count else { return (strings, intCols) }
+                var raw = (Int(cellPayload[base + bodyPos]) << 16)
+                    | (Int(cellPayload[base + bodyPos + 1]) << 8)
+                    | Int(cellPayload[base + bodyPos + 2])
+                if (raw & 0x80_0000) != 0 {
+                    raw |= ~0xFF_FFFF
+                }
+                intCols[colIdx] = raw
+                bodyPos += 3
+            case 4:
+                guard bodyPos + 4 <= cellPayload.count,
+                      let u32 = readBEUInt32(cellPayload, at: bodyPos) else { return (strings, intCols) }
+                intCols[colIdx] = Int(Int32(bitPattern: u32))
+                bodyPos += 4
+            case 5:
+                guard bodyPos + 6 <= cellPayload.count else { return (strings, intCols) }
+                bodyPos += 6
+            case 6, 7:
+                guard bodyPos + 8 <= cellPayload.count else { return (strings, intCols) }
+                bodyPos += 8
+            case 8:
+                intCols[colIdx] = 0
+            case 9:
+                intCols[colIdx] = 1
+            case 10, 11:
+                return (strings, intCols)
+            default:
+                let isText = (st & 1) == 1
+                let byteLen = isText ? ((st - 13) / 2) : ((st - 12) / 2)
+                guard byteLen >= 0, bodyPos <= cellPayload.count else {
+                    return (strings, intCols)
+                }
+                let avail = min(byteLen, cellPayload.count - bodyPos)
+                let minLen = isText ? 2 : 4
+                if avail >= minLen {
+                    let colSlice = cellPayload.subdata(in: (base + bodyPos)..<(base + bodyPos + avail))
+                    if isText {
+                        if dbTextEncoding == 2, let s16 = String(data: colSlice, encoding: .utf16LittleEndian), s16.count >= 2 {
+                            strings.append(s16)
+                        } else if dbTextEncoding == 3, let s16 = String(data: colSlice, encoding: .utf16BigEndian), s16.count >= 2 {
+                            strings.append(s16)
+                        }
+                        if !colSlice.contains(0x00) {
+                            strings.append(String(decoding: colSlice, as: UTF8.self))
+                        } else {
+                            strings.append(contentsOf: extractAllPrintableRuns(from: colSlice))
+                        }
+                    } else {
+                        strings.append(contentsOf: extractAllPrintableRuns(from: colSlice))
+                    }
+                }
+                guard byteLen <= cellPayload.count - bodyPos else {
+                    return (strings, intCols)
+                }
+                bodyPos += byteLen
+            }
+        }
+        return (strings, intCols)
+    }
+
+    /// Extracts local B-tree leaf (`0x0D` Table Leaf, `0x0A` Index / `WITHOUT ROWID` Leaf, and `0x02` Index Interior) record columns
+    /// across a page-aligned streaming chunk without requiring the full multi-hundred-megabyte database in RAM.
+    internal static func extractLocalLeafPageColumns(
+        fromPageAlignedChunk chunk: Data,
+        chunkFileOffset: Int,
+        pageSize: Int,
+        usableSize: Int,
+        dbTextEncoding: Int,
+        maxPageNumber: Int = 0,
+        getPage: ((Int) -> Data?)? = nil
+    ) -> [String] {
+        guard pageSize >= 512, usableSize >= 480, usableSize <= pageSize, chunk.count >= pageSize else {
+            return []
+        }
+        let pageCount = chunk.count / pageSize
+        let tableMaxLocal = usableSize - 35
+        let indexMaxLocal = ((usableSize - 12) * 64 / 255) - 23
+        let minLocal = ((usableSize - 12) * 32 / 255) - 23
+        guard tableMaxLocal > 0, indexMaxLocal > 0, minLocal >= 0, usableSize > 4 else { return [] }
+
+        var out: [String] = []
+        var budgetBytes = 0
+        let maxChunkColumnBudget = 4 * 1024 * 1024
+
+        for idx in 0..<pageCount {
+            if budgetBytes >= maxChunkColumnBudget { break }
+            let pageRelStart = idx * pageSize
+            let pageFileStart = chunkFileOffset + pageRelStart
+            let pageNumber = (pageFileStart / pageSize) + 1
+            let pageSlice = chunk.subdata(in: (chunk.startIndex + pageRelStart)..<(chunk.startIndex + pageRelStart + usableSize))
+            let hdrOffset = (pageFileStart == 0) ? 100 : 0
+            guard hdrOffset + 8 <= pageSlice.count else { continue }
+            let pType = pageSlice[pageSlice.startIndex + hdrOffset]
+            guard pType == 0x0D || pType == 0x0A || pType == 0x02 else { continue }
+            let ptrBase = (pType == 0x02) ? (hdrOffset + 12) : (hdrOffset + 8)
+            guard ptrBase <= pageSlice.count, let cellCount = readBEUInt16(pageSlice, at: hdrOffset + 3) else { continue }
+            let cappedCells = min(cellCount, max(512, pageSize / 3))
+            let maxLocal = (pType == 0x0D) ? tableMaxLocal : indexMaxLocal
+            var seenCellOffsets: Set<Int> = []
+
+            for cIdx in 0..<cappedCells {
+                if budgetBytes >= maxChunkColumnBudget { break }
+                guard let cellRel = readBEUInt16(pageSlice, at: ptrBase + cIdx * 2),
+                      seenCellOffsets.insert(cellRel).inserted else { continue }
+                var cur = cellRel
+                if pType == 0x02 {
+                    cur += 4 // skip 4-byte leftChild pointer
+                }
+                guard cur >= ptrBase, cur < pageSlice.count else { continue }
+
+                if let getPage, maxPageNumber >= 1,
+                   let fullCell = assembleCellPayload(
+                       page: pageSlice,
+                       pageNumber: pageNumber,
+                       cellOffset: cur,
+                       hasRowId: (pType == 0x0D),
+                       maxLocal: maxLocal,
+                       minLocal: minLocal,
+                       usableSize: usableSize,
+                       maxPageNumber: maxPageNumber,
+                       getPage: getPage
+                   ) {
+                    let decoded = decodeSQLiteRecordColumns(from: fullCell, dbTextEncoding: dbTextEncoding)
+                    for s in decoded.strings {
+                        budgetBytes += s.utf8.count
+                        out.append(s)
+                    }
+                    if fullCell.count > maxLocal {
+                        for r in extractAllPrintableRuns(from: fullCell) {
+                            budgetBytes += r.utf8.count
+                            out.append(r)
+                        }
+                    }
+                    continue
+                }
+
+                guard let (payloadLen, afterLen) = readSQLiteVarint(pageSlice, at: cur, limit: pageSlice.count),
+                      payloadLen > 0, payloadLen <= 512 * 1024 else {
+                    continue
+                }
+                let payloadStart: Int
+                if pType == 0x0D {
+                    guard let afterRowId = skipSQLiteVarint(pageSlice, at: afterLen, limit: pageSlice.count) else {
+                        continue
+                    }
+                    payloadStart = afterRowId
+                } else {
+                    payloadStart = afterLen
+                }
+                let localLen: Int
+                if payloadLen <= maxLocal {
+                    localLen = payloadLen
+                } else {
+                    let k = minLocal + ((payloadLen - minLocal) % (usableSize - 4))
+                    localLen = (k <= maxLocal) ? k : minLocal
+                }
+                guard localLen > 0, payloadStart + localLen <= pageSlice.count else { continue }
+                let localPayload = pageSlice.subdata(in: (pageSlice.startIndex + payloadStart)..<(pageSlice.startIndex + payloadStart + localLen))
+                let decoded = decodeSQLiteRecordColumns(from: localPayload, dbTextEncoding: dbTextEncoding)
+                for s in decoded.strings {
+                    budgetBytes += s.utf8.count
+                    out.append(s)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Extracts decoded B-tree column strings and reconstructed multi-page overflow cell payloads across:
+    /// 1) Main SQLite 3 databases (`SQLite format 3\0`), inspecting all B-tree pages and overflow chains,
+    /// 2) Standalone Write-Ahead Logs (`-wal`, `0x377F0682` / `0x377F0683`), decoding every WAL frame and reconstructing multi-frame overflow chains,
+    /// 3) Standalone Rollback Journals (`-journal`, `D9 D5 05 F9 20 A1 63 D7`), decoding multi-section journaled page records and overflow chains.
+    private static func extractStructuredSQLiteColumnRuns(from rawInput: Data) -> [String] {
+        guard rawInput.count >= 28 else { return [] }
+        let data = rawInput.startIndex == 0 ? rawInput : Data(rawInput)
+
+        func extractPage1Params(at page1Off: Int?, defaultPageSize: Int) -> (usableSize: Int, textEncoding: Int) {
+            guard let off = page1Off, off >= 0, off + 100 <= data.count,
+                  data[off..<(off + 16)].elementsEqual(sqlite3HeaderMagic) else {
+                return (defaultPageSize, 1)
+            }
+            let reserved = Int(data[off + 20])
+            let uSize = defaultPageSize - reserved
+            let safeUsable = (uSize >= 480 && uSize <= defaultPageSize) ? uSize : defaultPageSize
+            let rawEnc = Int(readBEUInt32(data, at: off + 56) ?? 1)
+            let safeEnc = (rawEnc >= 1 && rawEnc <= 3) ? rawEnc : 1
+            return (safeUsable, safeEnc)
+        }
+
+        // 1. Main SQLite 3 Database
+        if data.count >= 100 && data.prefix(16).elementsEqual(sqlite3HeaderMagic) {
+            let rawPageSize = (Int(data[16]) << 8) | Int(data[17])
+            let pageSize = (rawPageSize == 1) ? 65_536 : rawPageSize
+            guard pageSize >= 512, pageSize <= 65_536, (pageSize & (pageSize - 1)) == 0 else {
+                return []
+            }
+            let reserved = Int(data[20])
+            let usableSize = pageSize - reserved
+            guard usableSize >= 480, usableSize <= pageSize else {
+                return []
+            }
+            let rawEnc = Int(readBEUInt32(data, at: 56) ?? 1)
+            let dbTextEncoding = (rawEnc >= 1 && rawEnc <= 3) ? rawEnc : 1
+            let totalPages = data.count / pageSize
+            guard totalPages >= 1 else { return [] }
+
+            let allPages = Array(1...min(totalPages, 65_536))
+            return decodeVirtualSQLitePages(
+                seedPages: allPages,
+                maxPageNumber: totalPages,
+                pageSize: pageSize,
+                usableSize: usableSize,
+                dbTextEncoding: dbTextEncoding,
+                getPage: { pNum in
+                    guard pNum >= 1, pNum <= totalPages else { return nil }
+                    let start = (pNum - 1) * pageSize
+                    return data.subdata(in: start..<(start + pageSize))
+                }
+            )
+        }
+
+        // 2. Write-Ahead Log (-wal)
+        if data.count >= 32, let walMagic = readBEUInt32(data, at: 0),
+           (walMagic == 0x377F_0682 || walMagic == 0x377F_0683),
+           let rawWalPS = readBEUInt32(data, at: 8) {
+            let pageSize = (rawWalPS == 1) ? 65_536 : Int(rawWalPS)
+            guard pageSize >= 512, pageSize <= 65_536, (pageSize & (pageSize - 1)) == 0 else {
+                return []
+            }
+            let frameStep = 24 + pageSize
+            guard data.count >= 32 + frameStep else { return [] }
+
+            var latestPageOffsets: [Int: Int] = [:]
+            var allFrames: [(pageNum: Int, pageOffset: Int)] = []
+            var maxPageNum = 1
+            var pos = 32
+            while pos + frameStep <= data.count && allFrames.count < 65_536 {
+                if let pNumU32 = readBEUInt32(data, at: pos), pNumU32 >= 1, pNumU32 <= 1_000_000 {
+                    let pNum = Int(pNumU32)
+                    latestPageOffsets[pNum] = pos + 24
+                    allFrames.append((pNum, pos + 24))
+                    if pNum > maxPageNum { maxPageNum = pNum }
+                }
+                pos += frameStep
+            }
+            guard !allFrames.isEmpty else { return [] }
+            let walParams = extractPage1Params(at: latestPageOffsets[1], defaultPageSize: pageSize)
+
+            var extracted = decodeVirtualSQLitePages(
+                seedPages: latestPageOffsets.keys.sorted(),
+                maxPageNumber: maxPageNum,
+                pageSize: pageSize,
+                usableSize: walParams.usableSize,
+                dbTextEncoding: walParams.textEncoding,
+                getPage: { pNum in
+                    guard let off = latestPageOffsets[pNum] else { return nil }
+                    return data.subdata(in: off..<(off + pageSize))
+                }
+            )
+            // Also inspect any historical (earlier overwritten) frames in the WAL
+            if allFrames.count > latestPageOffsets.count {
+                for frame in allFrames where latestPageOffsets[frame.pageNum] != frame.pageOffset {
+                    let pageSlice = data.subdata(in: frame.pageOffset..<(frame.pageOffset + pageSize))
+                    extracted.append(contentsOf: extractLocalLeafPageColumns(
+                        fromPageAlignedChunk: pageSlice,
+                        chunkFileOffset: (frame.pageNum == 1) ? 0 : pageSize,
+                        pageSize: pageSize,
+                        usableSize: walParams.usableSize,
+                        dbTextEncoding: walParams.textEncoding
+                    ))
+                }
+            }
+            return extracted
+        }
+
+        // 3. Multi-Section Rollback Journal (-journal)
+        if data.count >= 28 && data.prefix(8).elementsEqual(sqliteRollbackJournalMagic),
+           let rawSector = readBEUInt32(data, at: 20),
+           let rawJournalPS = readBEUInt32(data, at: 24) {
+            let pageSize = (rawJournalPS == 1) ? 65_536 : Int(rawJournalPS)
+            guard pageSize >= 512, pageSize <= 65_536, (pageSize & (pageSize - 1)) == 0 else {
+                return []
+            }
+            let firstSectorSize = (rawSector >= 28 && rawSector <= 65_536) ? Int(rawSector) : 512
+
+            var journalPageOffsets: [Int: Int] = [:]
+            var allJournalRecords: [(pageNum: Int, pageOffset: Int)] = []
+            var maxPageNum = 1
+            var hdrOff = 0
+            var currentSectorSize = firstSectorSize
+
+            while hdrOff + 28 <= data.count
+                    && data[hdrOff..<(hdrOff + 8)].elementsEqual(sqliteRollbackJournalMagic)
+                    && allJournalRecords.count < 65_536 {
+                let nRecSigned = readBEUInt32(data, at: hdrOff + 8).map { Int(Int32(bitPattern: $0)) } ?? -1
+                if let secRaw = readBEUInt32(data, at: hdrOff + 20), secRaw >= 28, secRaw <= 65_536 {
+                    currentSectorSize = Int(secRaw)
+                }
+                let recStart: Int
+                if data.count >= hdrOff + currentSectorSize + 4 + pageSize {
+                    recStart = hdrOff + currentSectorSize
+                } else if hdrOff == 0 && data.count >= 28 + 4 + pageSize {
+                    recStart = 28
+                } else {
+                    break
+                }
+
+                var pos = recStart
+                var readInSection = 0
+                let sectionLimit = (nRecSigned >= 0) ? nRecSigned : Int.max
+                while readInSection < sectionLimit && pos + 4 + pageSize <= data.count && allJournalRecords.count < 65_536 {
+                    if let pNumU32 = readBEUInt32(data, at: pos), pNumU32 >= 1, pNumU32 <= 1_000_000 {
+                        let pNum = Int(pNumU32)
+                        if journalPageOffsets[pNum] == nil {
+                            journalPageOffsets[pNum] = pos + 4
+                        }
+                        allJournalRecords.append((pNum, pos + 4))
+                        if pNum > maxPageNum { maxPageNum = pNum }
+                    }
+                    let nextWithCksum = pos + 4 + pageSize + 4
+                    pos = (nextWithCksum <= data.count) ? nextWithCksum : (pos + 4 + pageSize)
+                    readInSection += 1
+                }
+
+                if nRecSigned >= 0 && currentSectorSize > 0 {
+                    let alignedNext = ((pos + currentSectorSize - 1) / currentSectorSize) * currentSectorSize
+                    if alignedNext <= hdrOff { break }
+                    hdrOff = alignedNext
+                } else {
+                    break
+                }
+            }
+            guard !journalPageOffsets.isEmpty else { return [] }
+            let journalParams = extractPage1Params(at: journalPageOffsets[1], defaultPageSize: pageSize)
+
+            var extracted = decodeVirtualSQLitePages(
+                seedPages: journalPageOffsets.keys.sorted(),
+                maxPageNumber: maxPageNum,
+                pageSize: pageSize,
+                usableSize: journalParams.usableSize,
+                dbTextEncoding: journalParams.textEncoding,
+                getPage: { pNum in
+                    guard let off = journalPageOffsets[pNum] else { return nil }
+                    return data.subdata(in: off..<(off + pageSize))
+                }
+            )
+            if allJournalRecords.count > journalPageOffsets.count {
+                for rec in allJournalRecords where journalPageOffsets[rec.pageNum] != rec.pageOffset {
+                    let pageSlice = data.subdata(in: rec.pageOffset..<(rec.pageOffset + pageSize))
+                    extracted.append(contentsOf: extractLocalLeafPageColumns(
+                        fromPageAlignedChunk: pageSlice,
+                        chunkFileOffset: (rec.pageNum == 1) ? 0 : pageSize,
+                        pageSize: pageSize,
+                        usableSize: journalParams.usableSize,
+                        dbTextEncoding: journalParams.textEncoding
+                    ))
+                }
+            }
+            return extracted
+        }
+
+        return []
+    }
+
+    private static func decodeVirtualSQLitePages(
+        seedPages: [Int],
+        maxPageNumber: Int,
+        pageSize: Int,
+        usableSize: Int,
+        dbTextEncoding: Int,
+        getPage: (Int) -> Data?
+    ) -> [String] {
+        let tableMaxLocal = usableSize - 35
+        let indexMaxLocal = ((usableSize - 12) * 64 / 255) - 23
+        let minLocal = ((usableSize - 12) * 32 / 255) - 23
+        guard tableMaxLocal > 0, indexMaxLocal > 0, minLocal >= 0, usableSize > 4 else {
+            return []
+        }
+
+        var pageQueue: [Int] = seedPages
+        var visitedPages: Set<Int> = []
+        var globalVisitedOverflows: Set<Int> = []
+        var outStrings: [String] = []
+        var totalDecodedBytes = 0
+        let maxVisitedPages = 65_536
+        let maxDecodedBudget = 36 * 1024 * 1024
+        let maxInteriorCells = max(256, pageSize / 4)
+        let maxLeafCells = max(512, pageSize / 3)
+
+        var qIdx = 0
+        while qIdx < pageQueue.count && visitedPages.count < maxVisitedPages && totalDecodedBytes < maxDecodedBudget {
+            let pNum = pageQueue[qIdx]
+            qIdx += 1
+            guard pNum >= 1, pNum <= maxPageNumber,
+                  visitedPages.insert(pNum).inserted,
+                  let fullPage = getPage(pNum), fullPage.count >= usableSize else {
+                continue
+            }
+            let page = (fullPage.count == usableSize) ? fullPage : fullPage.prefix(usableSize)
+            let hdrOffset = (pNum == 1) ? 100 : 0
+            guard hdrOffset + 8 <= page.count else { continue }
+            let pType = page[page.startIndex + hdrOffset]
+
+            if pType == 0x05 || pType == 0x02 {
+                guard hdrOffset + 12 <= page.count,
+                      let cellCount = readBEUInt16(page, at: hdrOffset + 3),
+                      let rightChildU32 = readBEUInt32(page, at: hdrOffset + 8) else {
+                    continue
+                }
+                let cappedCells = min(cellCount, maxInteriorCells)
+                let ptrBase = hdrOffset + 12
+                var seenCellOffsets: Set<Int> = []
+                for cIdx in 0..<cappedCells {
+                    guard let cellRel = readBEUInt16(page, at: ptrBase + cIdx * 2),
+                          seenCellOffsets.insert(cellRel).inserted else { continue }
+                    if let leftChildU32 = readBEUInt32(page, at: cellRel) {
+                        let leftChild = Int(leftChildU32)
+                        if leftChild >= 1 && leftChild <= maxPageNumber && !visitedPages.contains(leftChild) {
+                            pageQueue.append(leftChild)
+                        }
+                    }
+                    if pType == 0x02 && totalDecodedBytes < maxDecodedBudget {
+                        // Index / WITHOUT ROWID interior cells carry key record payload immediately after 4-byte leftChild
+                        let keyOff = cellRel + 4
+                        if let cellBuf = assembleCellPayload(
+                            page: page,
+                            pageNumber: pNum,
+                            cellOffset: keyOff,
+                            hasRowId: false,
+                            maxLocal: indexMaxLocal,
+                            minLocal: minLocal,
+                            usableSize: usableSize,
+                            maxPageNumber: maxPageNumber,
+                            sharedVisitedOverflow: &globalVisitedOverflows,
+                            getPage: getPage
+                        ) {
+                            let decoded = decodeSQLiteRecordColumns(from: cellBuf, dbTextEncoding: dbTextEncoding)
+                            for s in decoded.strings {
+                                totalDecodedBytes += s.utf8.count
+                                outStrings.append(s)
+                            }
+                            if cellBuf.count > indexMaxLocal {
+                                let ovRuns = extractAllPrintableRuns(from: cellBuf)
+                                for r in ovRuns {
+                                    totalDecodedBytes += r.utf8.count
+                                    outStrings.append(r)
+                                }
+                            }
+                        }
+                    }
+                }
+                let rightChild = Int(rightChildU32)
+                if rightChild >= 1 && rightChild <= maxPageNumber && !visitedPages.contains(rightChild) {
+                    pageQueue.append(rightChild)
+                }
+            } else if pType == 0x0D || pType == 0x0A {
+                guard let cellCount = readBEUInt16(page, at: hdrOffset + 3) else { continue }
+                let cappedCells = min(cellCount, maxLeafCells)
+                let ptrBase = hdrOffset + 8
+                let isTableLeaf = (pType == 0x0D)
+                let maxLocal = isTableLeaf ? tableMaxLocal : indexMaxLocal
+                var seenCellOffsets: Set<Int> = []
+
+                for cIdx in 0..<cappedCells {
+                    if totalDecodedBytes >= maxDecodedBudget { break }
+                    guard let cellRel = readBEUInt16(page, at: ptrBase + cIdx * 2),
+                          cellRel >= ptrBase, cellRel < page.count,
+                          seenCellOffsets.insert(cellRel).inserted,
+                          let cellBuf = assembleCellPayload(
+                              page: page,
+                              pageNumber: pNum,
+                              cellOffset: cellRel,
+                              hasRowId: isTableLeaf,
+                              maxLocal: maxLocal,
+                              minLocal: minLocal,
+                              usableSize: usableSize,
+                              maxPageNumber: maxPageNumber,
+                              sharedVisitedOverflow: &globalVisitedOverflows,
+                              getPage: getPage
+                          ) else {
+                        continue
+                    }
+
+                    let decoded = decodeSQLiteRecordColumns(from: cellBuf, dbTextEncoding: dbTextEncoding)
+                    for s in decoded.strings {
+                        totalDecodedBytes += s.utf8.count
+                        outStrings.append(s)
+                    }
+                    if isTableLeaf, let rootPage = decoded.intColumns[3],
+                       rootPage >= 2, rootPage <= maxPageNumber, !visitedPages.contains(rootPage) {
+                        pageQueue.append(rootPage)
+                    }
+                    if cellBuf.count > maxLocal {
+                        let ovRuns = extractAllPrintableRuns(from: cellBuf)
+                        for r in ovRuns {
+                            totalDecodedBytes += r.utf8.count
+                            outStrings.append(r)
+                        }
+                    }
+                }
+            }
+        }
+
+        return outStrings
+    }
+
+    private static func assembleCellPayload(
+        page: Data,
+        pageNumber: Int,
+        cellOffset: Int,
+        hasRowId: Bool,
+        maxLocal: Int,
+        minLocal: Int,
+        usableSize: Int,
+        maxPageNumber: Int,
+        sharedVisitedOverflow: UnsafeMutablePointer<Set<Int>>? = nil,
+        getPage: (Int) -> Data?
+    ) -> Data? {
+        guard cellOffset >= 0, cellOffset < page.count,
+              let (payloadLen, afterLen) = readSQLiteVarint(page, at: cellOffset, limit: page.count),
+              payloadLen > 0, payloadLen <= 512 * 1024 else {
+            return nil
+        }
+        let payloadStart: Int
+        if hasRowId {
+            guard let afterRowId = skipSQLiteVarint(page, at: afterLen, limit: page.count) else {
+                return nil
+            }
+            payloadStart = afterRowId
+        } else {
+            payloadStart = afterLen
+        }
+
+        if payloadLen <= maxLocal {
+            guard payloadStart + payloadLen <= page.count else { return nil }
+            return page.subdata(in: (page.startIndex + payloadStart)..<(page.startIndex + payloadStart + payloadLen))
+        }
+
+        let k = minLocal + ((payloadLen - minLocal) % (usableSize - 4))
+        let localLen = (k <= maxLocal) ? k : minLocal
+        guard localLen >= 0, payloadStart + localLen + 4 <= page.count,
+              let firstOvU32 = readBEUInt32(page, at: payloadStart + localLen) else {
+            return nil
+        }
+
+        var cellBuf = Data()
+        cellBuf.reserveCapacity(min(payloadLen, 65_536))
+        cellBuf.append(page.subdata(in: (page.startIndex + payloadStart)..<(page.startIndex + payloadStart + localLen)))
+
+        var remaining = payloadLen - localLen
+        var nextOverflow = Int(firstOvU32)
+        var visitedOverflow: Set<Int> = [pageNumber]
+        var hops = 0
+
+        while remaining > 0 && nextOverflow >= 1 && nextOverflow <= maxPageNumber && hops < 1024 {
+            if let shared = sharedVisitedOverflow, shared.pointee.contains(nextOverflow) {
+                break
+            }
+            guard visitedOverflow.insert(nextOverflow).inserted,
+                  let ovFull = getPage(nextOverflow), ovFull.count > 4 else {
+                break
+            }
+            sharedVisitedOverflow?.pointee.insert(nextOverflow)
+            let ovLimit = min(usableSize, ovFull.count)
+            guard ovLimit > 4 else { break }
+            let chunkAvail = min(remaining, ovLimit - 4)
+            cellBuf.append(ovFull.subdata(in: (ovFull.startIndex + 4)..<(ovFull.startIndex + 4 + chunkAvail)))
+            remaining -= chunkAvail
+            nextOverflow = Int(readBEUInt32(ovFull, at: 0) ?? 0)
+            hops += 1
+        }
+        return cellBuf
+    }
+
+    internal static func extractAllPrintableRuns(from rawInput: Data) -> [String] {
+        guard rawInput.count >= 6 else { return [] }
+        let isPrintableASCII: (UInt8) -> Bool = { b in
+            (b >= 0x20 && b <= 0x7E) || b == 0x09 || b == 0x0A || b == 0x0D
+        }
+        let windowCap = 65_536
+        let windowOverlap = 8_192
+        let windowStep = windowCap - windowOverlap
+
+        return rawInput.withUnsafeBytes { raw -> [String] in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return [] }
+            let n = raw.count
+            var runs: [String] = []
+            runs.reserveCapacity(32)
+
+            // 1. UTF-8 / single-byte ASCII runs (chunked with 8 KB overlap so >64 KB runs never truncate tail bytes)
+            var i = 0
+            while i < n {
+                if isPrintableASCII(base[i]) {
+                    let start = i
+                    i += 1
+                    while i < n && isPrintableASCII(base[i]) {
+                        i += 1
+                    }
+                    let len = i - start
+                    if len >= 6 {
+                        if len <= windowCap {
+                            runs.append(String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: len), as: UTF8.self))
+                        } else {
+                            var subOff = 0
+                            while subOff < len {
+                                let sliceLen = min(windowCap, len - subOff)
+                                if sliceLen >= 6 {
+                                    runs.append(String(decoding: UnsafeBufferPointer(start: base.advanced(by: start + subOff), count: sliceLen), as: UTF8.self))
+                                }
+                                if subOff + sliceLen >= len { break }
+                                subOff += windowStep
+                            }
+                        }
+                    }
+                } else {
+                    i += 1
+                }
+            }
+
+            // 2. UTF-16LE `(ascii, 0x00)` runs across both even and odd alignments (with 8 KB overlap on >64 KB runs)
+            for parity in 0...1 where n >= parity + 12 {
+                var idx = parity
+                while idx + 1 < n {
+                    if isPrintableASCII(base[idx]) && base[idx + 1] == 0x00 {
+                        var buf: [UInt8] = []
+                        while idx + 1 < n && isPrintableASCII(base[idx]) && base[idx + 1] == 0x00 {
+                            buf.append(base[idx])
+                            idx += 2
+                            if buf.count >= windowCap {
+                                runs.append(String(decoding: buf, as: UTF8.self))
+                                buf.removeFirst(windowStep)
+                            }
+                        }
+                        if buf.count >= 6 {
+                            runs.append(String(decoding: buf, as: UTF8.self))
+                        }
+                    } else {
+                        idx += 2
+                    }
+                }
+            }
+
+            // 3. UTF-16BE `(0x00, ascii)` runs across both even and odd alignments (with 8 KB overlap on >64 KB runs)
+            for parity in 0...1 where n >= parity + 12 {
+                var idx = parity
+                while idx + 1 < n {
+                    if base[idx] == 0x00 && isPrintableASCII(base[idx + 1]) {
+                        var buf: [UInt8] = []
+                        while idx + 1 < n && base[idx] == 0x00 && isPrintableASCII(base[idx + 1]) {
+                            buf.append(base[idx + 1])
+                            idx += 2
+                            if buf.count >= windowCap {
+                                runs.append(String(decoding: buf, as: UTF8.self))
+                                buf.removeFirst(windowStep)
+                            }
+                        }
+                        if buf.count >= 6 {
+                            runs.append(String(decoding: buf, as: UTF8.self))
+                        }
+                    } else {
+                        idx += 2
+                    }
+                }
+            }
+
+            return runs
+        }
+    }
+
+    /// Evaluates `raw` across all 3 possible initial SQL lexer quote-parity states (`outside`, `inSingleQuote`, `inDoubleQuote`)
+    /// so any number of leading quote breakouts (`'`, `';';...`, `' UNION SELECT`, `"`) cannot invert comment or concatenation folding.
+    private static func normalizedSQLCandidates(for raw: String) -> [String] {
+        var out: [String] = []
+        let primary = normalizeSQLRun(raw, initialSingleQuote: false, initialDoubleQuote: false)
+        if !primary.isEmpty {
+            out.append(primary)
+        }
+        if raw.contains("'") {
+            let singleParity = normalizeSQLRun(raw, initialSingleQuote: true, initialDoubleQuote: false)
+            if !singleParity.isEmpty && !out.contains(singleParity) {
+                out.append(singleParity)
+            }
+        }
+        if raw.contains("\"") {
+            let doubleParity = normalizeSQLRun(raw, initialSingleQuote: false, initialDoubleQuote: true)
+            if !doubleParity.isEmpty && !out.contains(doubleParity) {
+                out.append(doubleParity)
+            }
+        }
+        return out
+    }
+
+    private static func normalizeSQLRun(
+        _ raw: String,
+        initialSingleQuote: Bool = false,
+        initialDoubleQuote: Bool = false
+    ) -> String {
+        let bytes = Array(raw.utf8)
+        let n = bytes.count
+        guard n > 0 else { return "" }
+
+        var stripped = [UInt8]()
+        stripped.reserveCapacity(n)
+        var i = 0
+        var inSingleQuote = initialSingleQuote
+        var inDoubleQuote = initialDoubleQuote
+        var lastWasSpace = true
+
+        func appendSpace() {
+            if !lastWasSpace {
+                stripped.append(0x20)
+                lastWasSpace = true
+            }
+        }
+
+        func appendByte(_ b: UInt8) {
+            let lower: UInt8 = (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b
+            stripped.append(lower)
+            lastWasSpace = false
+        }
+
+        func skipSQLWhitespaceAndClosedComments(from startIdx: Int) -> Int {
+            var pos = startIdx
+            while pos < n {
+                let ch = bytes[pos]
+                if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D {
+                    pos += 1
+                    continue
+                }
+                if ch == 0x2F && pos + 1 < n && bytes[pos + 1] == 0x2A {
+                    var closePos = pos + 2
+                    var foundEnd = false
+                    while closePos + 1 < n {
+                        if bytes[closePos] == 0x2A && bytes[closePos + 1] == 0x2F {
+                            foundEnd = true
+                            break
+                        }
+                        closePos += 1
+                    }
+                    if foundEnd {
+                        pos = closePos + 2
+                        continue
+                    }
+                    break
+                }
+                if ch == 0x2D && pos + 1 < n && bytes[pos + 1] == 0x2D {
+                    pos += 2
+                    while pos < n && bytes[pos] != 0x0A && bytes[pos] != 0x0D {
+                        pos += 1
+                    }
+                    continue
+                }
+                break
+            }
+            return pos
+        }
+
+        while i < n {
+            let b = bytes[i]
+            if inSingleQuote {
+                if b == 0x27 {
+                    if i + 1 < n && bytes[i + 1] == 0x27 {
+                        appendByte(0x27)
+                        i += 2
+                        continue
+                    }
+                    // Fold `' || '` SQL string concatenation (even across inline `/*...*/` or `--...\n` comments) directly into contiguous literal text
+                    var k = skipSQLWhitespaceAndClosedComments(from: i + 1)
+                    if k + 1 < n && bytes[k] == 0x7C && bytes[k + 1] == 0x7C {
+                        k = skipSQLWhitespaceAndClosedComments(from: k + 2)
+                        if k < n && bytes[k] == 0x27 {
+                            i = k + 1
+                            continue
+                        }
+                    }
+                    inSingleQuote = false
+                }
+                appendByte(b)
+                i += 1
+                continue
+            }
+            if inDoubleQuote {
+                if b == 0x22 {
+                    if i + 1 < n && bytes[i + 1] == 0x22 {
+                        appendByte(0x22)
+                        i += 2
+                        continue
+                    }
+                    // Fold `" || "` SQL string concatenation (even across inline `/*...*/` or `--...\n` comments) directly into contiguous literal text
+                    var k = skipSQLWhitespaceAndClosedComments(from: i + 1)
+                    if k + 1 < n && bytes[k] == 0x7C && bytes[k + 1] == 0x7C {
+                        k = skipSQLWhitespaceAndClosedComments(from: k + 2)
+                        if k < n && bytes[k] == 0x22 {
+                            i = k + 1
+                            continue
+                        }
+                    }
+                    inDoubleQuote = false
+                }
+                appendByte(b)
+                i += 1
+                continue
+            }
+
+            if b == 0x27 {
+                inSingleQuote = true
+                appendByte(b)
+                i += 1
+            } else if b == 0x22 {
+                inDoubleQuote = true
+                appendByte(b)
+                i += 1
+            } else if b == 0x2F && i + 1 < n && bytes[i + 1] == 0x2A {
+                // Block comment `/* ... */`: only strip when a closing `*/` exists in this run so stray binary `/*` bytes never blind trailing SQL
+                var closeIdx = i + 2
+                var foundClose = false
+                while closeIdx + 1 < n {
+                    if bytes[closeIdx] == 0x2A && bytes[closeIdx + 1] == 0x2F {
+                        foundClose = true
+                        break
+                    }
+                    closeIdx += 1
+                }
+                if foundClose {
+                    i = closeIdx + 2
+                    appendSpace()
+                } else {
+                    appendSpace()
+                    i += 2
+                }
+            } else if b == 0x2D && i + 1 < n && bytes[i + 1] == 0x2D {
+                // Line comment `-- ... \n`
+                i += 2
+                while i < n && bytes[i] != 0x0A && bytes[i] != 0x0D {
+                    i += 1
+                }
+                appendSpace()
+            } else if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                appendSpace()
+                i += 1
+            } else {
+                appendByte(b)
+                i += 1
+            }
+        }
+
+        if stripped.last == 0x20 {
+            stripped.removeLast()
+        }
+        return String(decoding: stripped, as: UTF8.self)
+    }
+
+    private static let mobileBackupFilesDDLRegex: NSRegularExpression = {
+        // Matches token-bounded `CREATE [TEMP|TEMPORARY] (TABLE|VIEW) [IF NOT EXISTS] [schema.] ("Files"|`Files`|[Files]|Files)`
+        let pattern = #"\bcreate\s+(?:temp(?:orary)?\s+)?(?:table|view)\s+(?:if\s+not\s+exists\s+)?(?:(?:"[a-z0-9_]+"|`[a-z0-9_]+`|\[[a-z0-9_]+\]|[a-z0-9_]+)\s*\.\s*)?(?:"files"(?=\s|\(|;|[a-z]|$)|`files`(?=\s|\(|;|[a-z]|$)|\[files\](?=\s|\(|;|[a-z]|$)|files(?=\s|\(|;|$))"#
+        return try! NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    private static let sqlInjectionBreakoutRegex: NSRegularExpression = {
+        // Matches quote-breakout SQL injection (`'; SELECT ...`, `'); ATTACH ...`, `' UNION SELECT ...`) without matching English prose (`"don't; wait"`)
+        let pattern = #"'\s*\)*\s*;\s*(?:select|insert|update|delete|drop|attach|create|pragma|alter|replace|with|vacuum|reindex)\b|'\s*\)*\s*union\s+(?:all\s+)?select\b"#
+        return try! NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    private static func matchesMobileBackupFilesDDL(_ norm: String) -> Bool {
+        guard norm.contains("create "), norm.contains("files"),
+              containsSQLIdentifierToken(norm, token: "domain"),
+              containsSQLIdentifierToken(norm, token: "relativepath") else {
+            return false
+        }
+        let nsRange = NSRange(norm.startIndex..<norm.endIndex, in: norm)
+        guard mobileBackupFilesDDLRegex.firstMatch(in: norm, options: [], range: nsRange) != nil else {
+            return false
+        }
+        if norm.contains("view") {
+            return true
+        }
+        return containsSQLIdentifierToken(norm, token: "fileid")
+            || containsSQLIdentifierToken(norm, token: "flags")
+            || containsSQLIdentifierToken(norm, token: "file")
+    }
+
+    private static func containsSQLIdentifierToken(_ norm: String, token: String) -> Bool {
+        let isIdent: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+        }
+        let hay = Array(norm.utf8)
+        let ndl = Array(token.utf8)
+        guard !ndl.isEmpty, hay.count >= ndl.count else { return false }
+        let limit = hay.count - ndl.count
+        var i = 0
+        while i <= limit {
+            if hay[i] == ndl[0] {
+                var ok = true
+                for j in 1..<ndl.count where hay[i + j] != ndl[j] {
+                    ok = false
+                    break
+                }
+                if ok {
+                    let beforeOK = (i == 0) || !isIdent(hay[i - 1])
+                    let afterIdx = i + ndl.count
+                    let afterOK = (afterIdx == hay.count) || !isIdent(hay[afterIdx])
+                    if beforeOK && afterOK {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func hasMobileBackupFilesSchema(in runs: [String]) -> Bool {
+        for run in runs {
+            for norm in normalizedSQLCandidates(for: run) where matchesMobileBackupFilesDDL(norm) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func containsSQLFunctionCall(_ norm: String, lowerFunctionName: String) -> Bool {
+        let isIdent: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+        }
+        let haystack = Array(norm.utf8)
+        let needle = Array(lowerFunctionName.utf8)
+        guard !needle.isEmpty, haystack.count > needle.count else { return false }
+        let limit = haystack.count - needle.count
+        var i = 0
+        while i <= limit {
+            if haystack[i] == needle[0] {
+                var ok = true
+                for j in 1..<needle.count where haystack[i + j] != needle[j] {
+                    ok = false
+                    break
+                }
+                if ok {
+                    var after = i + needle.count
+                    var quoteBalanced = false
+                    if i > 0 && after < haystack.count {
+                        let openQ = haystack[i - 1]
+                        let closeQ = haystack[after]
+                        if (openQ == 0x22 && closeQ == 0x22)
+                            || (openQ == 0x60 && closeQ == 0x60)
+                            || (openQ == 0x5B && closeQ == 0x5D) {
+                            quoteBalanced = true
+                            after += 1
+                        }
+                    }
+                    let unquotedOK = !quoteBalanced
+                        && (i == 0 || (!isIdent(haystack[i - 1]) && haystack[i - 1] != 0x22 && haystack[i - 1] != 0x60 && haystack[i - 1] != 0x5B))
+                    if quoteBalanced || unquotedOK {
+                        while after < haystack.count && haystack[after] == 0x20 {
+                            after += 1
+                        }
+                        if after < haystack.count && haystack[after] == 0x28 {
+                            return true
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func percentDecodeURIPath(_ input: String) -> String {
+        guard input.contains("%") else { return input }
+        let utf8 = Array(input.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count)
+        func hexVal(_ b: UInt8) -> UInt8? {
+            if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+            if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+            if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+            return nil
+        }
+        var i = 0
+        while i < utf8.count {
+            if utf8[i] == 0x25, i + 2 < utf8.count,
+               let hi = hexVal(utf8[i + 1]), let lo = hexVal(utf8[i + 2]) {
+                out.append((hi << 4) | lo)
+                i += 3
+            } else {
+                out.append(utf8[i])
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self).lowercased()
+    }
+
+    /// Grammar-aware SQLite `ATTACH [DATABASE] <target_expr> AS <schema>` detector covering parenthesized literals,
+    /// adjacent delimiters (`'path'AS`, `('path')AS`), arbitrary SQL functions/subqueries/CASE/concatenation expressions,
+    /// percent-encoded `file:` URIs, and any out-of-sandbox absolute/traversal/protected-system path.
+    private static func containsMaliciousSQLiteAttach(_ norm: String) -> Bool {
+        guard norm.contains("attach") else { return false }
+        let isIdent: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+        }
+        let isAttachRightDelim: (UInt8) -> Bool = { b in
+            b == 0x20 || b == 0x27 || b == 0x22 || b == 0x60 || b == 0x5B || b == 0x28 || b == 0x2B
+                || b == 0x3F || b == 0x3A || b == 0x40 || b == 0x24
+        }
+        let utf8 = Array(norm.utf8)
+        let attachBytes = Array("attach".utf8)
+        guard utf8.count > attachBytes.count + 4 else { return false }
+
+        let protectedFileNeedles = [
+            IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            IOCTokenArmor.tGestaltPlist.lowercased(),
+            IOCTokenArmor.tBookSQLite.lowercased(),
+            IOCTokenArmor.tDownloadsSQLite.lowercased(),
+            "keychain-", "manifest.db", "sms.db", "addressbook.sqlitedb",
+            "callhistory.storedata", "notes.sqlite", "cloudconfigurationdetails.plist"
+        ]
+
+        var idx = 0
+        while idx <= utf8.count - attachBytes.count {
+            var matched = true
+            for j in 0..<attachBytes.count where utf8[idx + j] != attachBytes[j] {
+                matched = false
+                break
+            }
+            guard matched else {
+                idx += 1
+                continue
+            }
+            let beforeOK = (idx == 0) || !isIdent(utf8[idx - 1])
+            let afterIdx = idx + attachBytes.count
+            let afterOK = (afterIdx < utf8.count) && isAttachRightDelim(utf8[afterIdx])
+            guard beforeOK && afterOK else {
+                idx += 1
+                continue
+            }
+
+            // Skip optional `DATABASE` keyword
+            var cur = afterIdx
+            while cur < utf8.count && utf8[cur] == 0x20 { cur += 1 }
+            let dbBytes = Array("database".utf8)
+            if cur + dbBytes.count < utf8.count {
+                var isDB = true
+                for j in 0..<dbBytes.count where utf8[cur + j] != dbBytes[j] {
+                    isDB = false
+                    break
+                }
+                if isDB && isAttachRightDelim(utf8[cur + dbBytes.count]) {
+                    cur += dbBytes.count
+                    while cur < utf8.count && utf8[cur] == 0x20 { cur += 1 }
+                }
+            }
+
+            // Scan `<target_expr>` tracking quotes and `parenDepth` to locate outer `AS <schema>` at `parenDepth == 0`
+            let exprStart = cur
+            var parenDepth = 0
+            var inSQ = false
+            var inDQ = false
+            var inBT = false
+            var inBR = false
+            var asStart: Int? = nil
+
+            var scan = exprStart
+            while scan < utf8.count {
+                let c = utf8[scan]
+                if inSQ {
+                    if c == 0x27 {
+                        if scan + 1 < utf8.count && utf8[scan + 1] == 0x27 {
+                            scan += 2
+                            continue
+                        }
+                        inSQ = false
+                    }
+                    scan += 1
+                    continue
+                }
+                if inDQ {
+                    if c == 0x22 {
+                        if scan + 1 < utf8.count && utf8[scan + 1] == 0x22 {
+                            scan += 2
+                            continue
+                        }
+                        inDQ = false
+                    }
+                    scan += 1
+                    continue
+                }
+                if inBT {
+                    if c == 0x60 { inBT = false }
+                    scan += 1
+                    continue
+                }
+                if inBR {
+                    if c == 0x5D { inBR = false }
+                    scan += 1
+                    continue
+                }
+
+                if c == 0x27 {
+                    inSQ = true
+                    scan += 1
+                    continue
+                } else if c == 0x22 {
+                    inDQ = true
+                    scan += 1
+                    continue
+                } else if c == 0x60 {
+                    inBT = true
+                    scan += 1
+                    continue
+                } else if c == 0x5B {
+                    inBR = true
+                    scan += 1
+                    continue
+                } else if c == 0x28 {
+                    parenDepth += 1
+                    scan += 1
+                    continue
+                } else if c == 0x29 {
+                    if parenDepth > 0 { parenDepth -= 1 }
+                    scan += 1
+                    continue
+                } else if c == 0x3B && parenDepth == 0 {
+                    break
+                }
+
+                // Check token `as` at `parenDepth == 0`
+                if parenDepth == 0 && scan > exprStart && scan + 2 < utf8.count
+                    && utf8[scan] == 0x61 && utf8[scan + 1] == 0x73 {
+                    let prev = utf8[scan - 1]
+                    let next = utf8[scan + 2]
+                    let leftDelimOK = (prev == 0x20 || prev == 0x27 || prev == 0x22 || prev == 0x60 || prev == 0x29 || prev == 0x5D || prev == 0x3F)
+                    let rightDelimOK = (next == 0x20 || next == 0x27 || next == 0x22 || next == 0x60 || next == 0x5B || next == 0x28 || next == 0x2B || next == 0x3F || next == 0x3A || next == 0x40 || next == 0x24)
+                    if leftDelimOK && rightDelimOK {
+                        var schemaCur = scan + 2
+                        while schemaCur < utf8.count && utf8[schemaCur] == 0x20 { schemaCur += 1 }
+                        if schemaCur < utf8.count && utf8[schemaCur] != 0x3B && isPlausibleAttachSchemaClause(utf8, from: schemaCur) {
+                            asStart = scan
+                            break
+                        }
+                    }
+                }
+                scan += 1
+            }
+
+            if let foundAs = asStart, foundAs > exprStart {
+                var expr = String(decoding: utf8[exprStart..<foundAs], as: UTF8.self)
+                    .trimmingCharacters(in: .whitespaces)
+
+                // Peel outer unary `+`, trailing `COLLATE <name>`, and outer balanced parentheses `(...)`
+                var hadOuterParens = false
+                var peeled = true
+                while peeled && !expr.isEmpty {
+                    peeled = false
+                    if expr.hasPrefix("+") {
+                        expr = String(expr.dropFirst()).trimmingCharacters(in: .whitespaces)
+                        peeled = true
+                    }
+                    if let collateRange = expr.range(
+                        of: #"(?:\s+|(?<=['"\)\]`]))collate(?:\s+(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|'[^']+'|[a-z0-9_]+)|(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|'[^']+'))$"#,
+                        options: .regularExpression
+                    ) {
+                        expr = String(expr[..<collateRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                        peeled = true
+                    }
+                    if expr.hasPrefix("(") && expr.hasSuffix(")") && expr.count >= 2 {
+                        let eBytes = Array(expr.utf8)
+                        var d = 0
+                        var qS = false
+                        var qD = false
+                        var enclosesAll = true
+                        for p in 0..<eBytes.count {
+                            let ch = eBytes[p]
+                            if qS {
+                                if ch == 0x27 { qS = false }
+                            } else if qD {
+                                if ch == 0x22 { qD = false }
+                            } else if ch == 0x27 {
+                                qS = true
+                            } else if ch == 0x22 {
+                                qD = true
+                            } else if ch == 0x28 {
+                                d += 1
+                            } else if ch == 0x29 {
+                                d -= 1
+                                if d == 0 && p < eBytes.count - 1 {
+                                    enclosesAll = false
+                                    break
+                                }
+                            }
+                        }
+                        if enclosesAll && d == 0 {
+                            expr = String(expr.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                            hadOuterParens = true
+                            peeled = true
+                        }
+                    }
+                }
+
+                if isMaliciousAttachTargetExpression(expr, hadOuterParens: hadOuterParens, protectedFileNeedles: protectedFileNeedles) {
+                    return true
+                }
+            }
+            idx += 1
+        }
+        return false
+    }
+
+    /// Validates that the `<schema>` token after `ATTACH <expr> AS` conforms to SQLite grammar
+    /// (`<ident>`, quoted literal/ident, unary `+`, parenthesized/concatenated expression, optionally followed by `;`, `KEY <expr>`, or EOS),
+    /// rejecting multi-word English prose sentences (`"... as requested by the user"`).
+    private static func isPlausibleAttachSchemaClause(_ utf8: [UInt8], from start: Int) -> Bool {
+        let isIdent: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x3F || b == 0x3A || b == 0x40 || b == 0x24
+        }
+        var cur = start
+        while cur < utf8.count && (utf8[cur] == 0x20 || utf8[cur] == 0x2B) { cur += 1 }
+        guard cur < utf8.count else { return false }
+
+        func consumeOneTerm(_ pos: inout Int) -> Bool {
+            while pos < utf8.count && (utf8[pos] == 0x20 || utf8[pos] == 0x2B) { pos += 1 }
+            guard pos < utf8.count else { return false }
+            let ch = utf8[pos]
+            if ch == 0x27 || ch == 0x22 || ch == 0x60 {
+                let q = ch
+                pos += 1
+                while pos < utf8.count {
+                    if utf8[pos] == q {
+                        if pos + 1 < utf8.count && utf8[pos + 1] == q {
+                            pos += 2
+                            continue
+                        }
+                        pos += 1
+                        return true
+                    }
+                    pos += 1
+                }
+                return false
+            } else if ch == 0x5B {
+                pos += 1
+                while pos < utf8.count {
+                    if utf8[pos] == 0x5D {
+                        pos += 1
+                        return true
+                    }
+                    pos += 1
+                }
+                return false
+            } else if ch == 0x28 {
+                var depth = 0
+                var qS = false
+                var qD = false
+                while pos < utf8.count {
+                    let b = utf8[pos]
+                    if qS {
+                        if b == 0x27 { qS = false }
+                    } else if qD {
+                        if b == 0x22 { qD = false }
+                    } else if b == 0x27 {
+                        qS = true
+                    } else if b == 0x22 {
+                        qD = true
+                    } else if b == 0x28 {
+                        depth += 1
+                    } else if b == 0x29 {
+                        depth -= 1
+                        if depth == 0 {
+                            pos += 1
+                            return true
+                        }
+                    }
+                    pos += 1
+                }
+                return false
+            } else if isIdent(ch) {
+                while pos < utf8.count && isIdent(utf8[pos]) { pos += 1 }
+                while pos < utf8.count && utf8[pos] == 0x20 { pos += 1 }
+                if pos < utf8.count && utf8[pos] == 0x28 {
+                    return consumeOneTerm(&pos)
+                }
+                return true
+            }
+            return false
+        }
+
+        guard consumeOneTerm(&cur) else { return false }
+        while true {
+            while cur < utf8.count && utf8[cur] == 0x20 { cur += 1 }
+            if cur + 1 < utf8.count && utf8[cur] == 0x7C && utf8[cur + 1] == 0x7C {
+                cur += 2
+                guard consumeOneTerm(&cur) else { return false }
+            } else {
+                break
+            }
+        }
+        while cur < utf8.count && utf8[cur] == 0x20 { cur += 1 }
+        if cur >= utf8.count || utf8[cur] == 0x3B {
+            return true
+        }
+        // SQLite SEE / SQLCipher optional `KEY <expr>`
+        if cur + 3 < utf8.count && utf8[cur] == 0x6B && utf8[cur + 1] == 0x65 && utf8[cur + 2] == 0x79 {
+            let next = utf8[cur + 3]
+            if next == 0x20 || next == 0x27 || next == 0x22 || next == 0x28 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isMaliciousAttachTargetExpression(
+        _ expr: String,
+        hadOuterParens: Bool,
+        protectedFileNeedles: [String]
+    ) -> Bool {
+        guard !expr.isEmpty else { return false }
+
+        // Check if `expr` is a single pure string literal `'...'` or `"..."`
+        if (expr.hasPrefix("'") && expr.hasSuffix("'") && expr.count >= 2)
+            || (expr.hasPrefix("\"") && expr.hasSuffix("\"") && expr.count >= 2) {
+            let quoteByte: UInt8 = expr.hasPrefix("'") ? 0x27 : 0x22
+            let eBytes = Array(expr.utf8)
+            var i = 1
+            var isSingleLiteral = true
+            var unescaped: [UInt8] = []
+            while i < eBytes.count - 1 {
+                if eBytes[i] == quoteByte {
+                    if i + 1 < eBytes.count - 1 && eBytes[i + 1] == quoteByte {
+                        unescaped.append(quoteByte)
+                        i += 2
+                        continue
+                    } else {
+                        isSingleLiteral = false
+                        break
+                    }
+                }
+                unescaped.append(eBytes[i])
+                i += 1
+            }
+            if isSingleLiteral {
+                let rawLiteral = String(decoding: unescaped, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                if rawLiteral.isEmpty || rawLiteral == ":memory:" {
+                    return false
+                }
+                let decoded = percentDecodeURIPath(rawLiteral).replacingOccurrences(of: "\\", with: "/")
+                if decoded.hasPrefix("/")
+                    || decoded.hasPrefix("~/")
+                    || decoded.hasPrefix("file:/")
+                    || decoded.contains("../")
+                    || decoded.hasSuffix("/..")
+                    || protectedFileNeedles.contains(where: { decoded.contains($0) }) {
+                    return true
+                }
+                return false
+            }
+        }
+
+        // Bound SQL parameter (`?`, `?1`, `:path`, `@path`, `$path`) supplying dynamic path to `ATTACH`
+        if let firstByte = expr.utf8.first,
+           (firstByte == 0x3F || firstByte == 0x3A || firstByte == 0x40 || firstByte == 0x24) {
+            return true
+        }
+
+        // Dynamic / obfuscated SQL expressions (`||`, JSON `->`/`->>`, `X'...'`, `0x...`, `(SELECT ...)`, `(WITH ...)`, `CASE ... WHEN ... THEN ... END`)
+        if expr.contains("||")
+            || expr.contains("->>")
+            || expr.contains("->")
+            || expr.hasPrefix("x'")
+            || expr.contains(" x'")
+            || expr.contains("(x'")
+            || expr.hasPrefix("0x")
+            || (hadOuterParens && (expr.hasPrefix("select ") || expr.hasPrefix("with ") || expr.hasPrefix("values ") || expr.hasPrefix("values(")))
+            || expr.contains("(select ")
+            || expr.contains("(with ") {
+            return true
+        }
+        if (expr.hasPrefix("case ") || expr.hasPrefix("case("))
+            && containsSQLIdentifierToken(expr, token: "when")
+            && containsSQLIdentifierToken(expr, token: "then")
+            && containsSQLIdentifierToken(expr, token: "end") {
+            return true
+        }
+
+        // Leading SQL function call `<ident>(...)` (with no bare English words preceding `<ident>`) whose arguments contain
+        // string/hex/parameter/subquery tokens or numeric `char(...)` / `unhex(...)` synthesis
+        let eBytes = Array(expr.utf8)
+        let isIdent: (UInt8) -> Bool = { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+        }
+        var fnStart = 0
+        if eBytes[0] == 0x22 || eBytes[0] == 0x60 || eBytes[0] == 0x5B {
+            let closeQ: UInt8 = (eBytes[0] == 0x5B) ? 0x5D : eBytes[0]
+            fnStart = 1
+            let nameBegin = fnStart
+            while fnStart < eBytes.count && eBytes[fnStart] != closeQ { fnStart += 1 }
+            guard fnStart > nameBegin, fnStart < eBytes.count else { return false }
+            let fnName = String(decoding: eBytes[nameBegin..<fnStart], as: UTF8.self)
+            fnStart += 1
+            while fnStart < eBytes.count && eBytes[fnStart] == 0x20 { fnStart += 1 }
+            guard fnStart < eBytes.count && eBytes[fnStart] == 0x28 else { return false }
+            return isSuspiciousAttachFunctionBody(fnName: fnName, argsSlice: Array(eBytes[(fnStart + 1)...]))
+        } else if isIdent(eBytes[0]) {
+            while fnStart < eBytes.count && isIdent(eBytes[fnStart]) { fnStart += 1 }
+            let fnName = String(decoding: eBytes[0..<fnStart], as: UTF8.self)
+            while fnStart < eBytes.count && eBytes[fnStart] == 0x20 { fnStart += 1 }
+            guard fnStart < eBytes.count && eBytes[fnStart] == 0x28 else { return false }
+            return isSuspiciousAttachFunctionBody(fnName: fnName, argsSlice: Array(eBytes[(fnStart + 1)...]))
+        }
+        return false
+    }
+
+    private static func isSuspiciousAttachFunctionBody(fnName: String, argsSlice: [UInt8]) -> Bool {
+        if fnName == "char" || fnName == "unhex" || fnName == "printf" || fnName == "format" {
+            return argsSlice.contains { ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x27 || $0 == 0x22 }
+        }
+        // Any other SQL string-transforming function (`lower`, `trim`, `replace`, `substr`, `cast`, `coalesce`, `iif`, `concat`, etc.)
+        // requires at least a string quote, parameter marker, nested call `(`, or empty `()`
+        for i in 0..<argsSlice.count {
+            let b = argsSlice[i]
+            if b == 0x27 || b == 0x22 || b == 0x3F || b == 0x3A || b == 0x40 || b == 0x24 || b == 0x28 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func evaluateSQLiteTextRuns(
+        _ runs: [String],
+        decodedColumnValues: [String] = [],
+        location: String,
+        forceManifestSchemaPresent: Bool,
+        forceBookRestoreSchema: BookRestoreSchemaKind = .none,
+        isEmbeddedInAppOrContainer: Bool = true
+    ) -> [ThreatIndicator] {
+        guard !runs.isEmpty else { return [] }
+
+        var indicators: [ThreatIndicator] = []
+        var emitted: Set<String> = []
+        func emit(signature: String, en: String, zh: String) {
+            if emitted.insert(signature).inserted {
+                indicators.append(ThreatIndicator(
+                    signature: signature,
+                    description: WQLocale.pick(en: en, zh: zh),
+                    category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                    location: location,
+                    severity: .highRisk
+                ))
+            }
+        }
+
+        let lowerFts3 = IOCTokenArmor.tFts3Tokenizer.lowercased()
+        let lowerLoadExt = IOCTokenArmor.tLoadExtension.lowercased()
+        let privilegedBackupDomains = [
+            IOCTokenArmor.tSysPrefsDomain.lowercased(),
+            IOCTokenArmor.tRootDomain.lowercased(),
+            IOCTokenArmor.tKeychainDomain.lowercased(),
+            IOCTokenArmor.tWirelessDomain.lowercased(),
+            IOCTokenArmor.tSysContainerDomain.lowercased(),
+            IOCTokenArmor.tSysSharedContainerDomain.lowercased(),
+            "managedpreferencesdomain",
+            "databasedomain"
+        ]
+        let embeddedOnlyManifestDomains = [
+            IOCTokenArmor.tSysContainerDomain.lowercased(),
+            IOCTokenArmor.tSysSharedContainerDomain.lowercased()
+        ]
+        let protectedSystemTargets = [
+            IOCTokenArmor.tGestaltPlist.lowercased(),
+            "/library/tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "/var/db/tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            IOCTokenArmor.tBookSQLite.lowercased(),
+            IOCTokenArmor.tDownloadsSQLite.lowercased(),
+            "cloudconfigurationdetails.plist"
+        ]
+        let standaloneNonBackupSystemTargets = [
+            IOCTokenArmor.tGestaltPlist.lowercased(),
+            IOCTokenArmor.tGestaltGroup.lowercased(),
+            "/library/tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "/var/db/tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "com.apple.tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased()
+        ]
+
+        var hasManifestFilesSchema = forceManifestSchemaPresent
+        var sawPrivilegedBackupDomain: String? = nil
+        var sawManifestTamperDetail: String? = nil
+        var bookRestoreSchemaKind = forceBookRestoreSchema.merged(with: detectBookRestoreSchemaKind(inRuns: runs))
+        var sawBookRestoreTarget: String? = detectBookRestoreTargetToken(
+            inRuns: runs,
+            decodedCols: decodedColumnValues,
+            schemaKind: bookRestoreSchemaKind,
+            isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+        )
+
+        for col in decodedColumnValues {
+            let trimmedCol = col.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowerCol = trimmedCol.lowercased()
+            if lowerCol == ".."
+                || lowerCol.contains("../")
+                || lowerCol.contains("..\\")
+                || lowerCol.hasSuffix("/..")
+                || lowerCol.hasSuffix("\\..") {
+                sawManifestTamperDetail = sawManifestTamperDetail ?? "path-traversal"
+            } else if lowerCol.hasPrefix("/var/")
+                || lowerCol.hasPrefix("/private/")
+                || lowerCol.hasPrefix("/system/")
+                || lowerCol.hasPrefix("/library/")
+                || lowerCol.hasPrefix("/etc/")
+                || lowerCol.hasPrefix("/usr/")
+                || lowerCol.hasPrefix("//") {
+                sawManifestTamperDetail = sawManifestTamperDetail ?? "absolute-path-injection"
+            } else if hasInjectedPathInBackupContainerDomain(lowerCol, requireQuotedOrLeadingSlash: false) {
+                sawManifestTamperDetail = sawManifestTamperDetail ?? "domain-path-injection"
+            } else if isEmbeddedInAppOrContainer,
+                      let sysDom = embeddedOnlyManifestDomains.first(where: { lowerCol.hasPrefix($0) }) {
+                sawManifestTamperDetail = sawManifestTamperDetail ?? sysDom
+            }
+        }
+
+        for run in runs {
+            let lowerRun = run.lowercased()
+            if sawPrivilegedBackupDomain == nil,
+               let dom = privilegedBackupDomains.first(where: { lowerRun.contains($0) }) {
+                sawPrivilegedBackupDomain = dom
+            }
+            if sawManifestTamperDetail == nil && hasInjectedPathInBackupContainerDomain(lowerRun, requireQuotedOrLeadingSlash: true) {
+                sawManifestTamperDetail = "domain-path-injection"
+            }
+            if isEmbeddedInAppOrContainer && sawManifestTamperDetail == nil,
+               let sysDom = embeddedOnlyManifestDomains.first(where: { lowerRun.contains($0) }) {
+                sawManifestTamperDetail = sysDom
+            }
+
+            for norm in normalizedSQLCandidates(for: run) {
+                guard !norm.isEmpty else { continue }
+
+                if !hasManifestFilesSchema && matchesMobileBackupFilesDDL(norm) {
+                    hasManifestFilesSchema = true
+                }
+                let ddlKind = matchesBookRestoreDownloadDDLKind(norm)
+                if ddlKind != .none {
+                    bookRestoreSchemaKind = bookRestoreSchemaKind.merged(with: ddlKind)
+                }
+                if sawBookRestoreTarget == nil,
+                   let brNormHit = detectBookRestoreTargetToken(
+                       inRuns: [norm],
+                       decodedCols: [],
+                       schemaKind: bookRestoreSchemaKind,
+                       isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+                   ) {
+                    sawBookRestoreTarget = brNormHit
+                }
+
+                if containsSQLFunctionCall(norm, lowerFunctionName: lowerFts3) {
+                    emit(
+                        signature: "CVE-2026-145459:SQLiteFTS3TokenizerRCE",
+                        en: "SQLite database contains weaponized \(IOCTokenArmor.tFts3Tokenizer)() pointer-overwrite invocation, enabling arbitrary code execution in privileged system daemons (CVE-2026-145459).",
+                        zh: "SQLite 数据库内含恶意 \(IOCTokenArmor.tFts3Tokenizer)() 函数指针覆写调用，可在系统高权限守护进程中触发任意代码执行 (CVE-2026-145459)。"
+                    )
+                }
+
+                if containsSQLFunctionCall(norm, lowerFunctionName: lowerLoadExt) {
+                    emit(
+                        signature: "CVE-2026-145459:SQLiteLoadExtensionRCE",
+                        en: "SQLite database invokes \(IOCTokenArmor.tLoadExtension)() to load unauthorized dynamic code into the host daemon process (CVE-2026-145459).",
+                        zh: "SQLite 数据库包含 \(IOCTokenArmor.tLoadExtension)() 动态扩展加载指令，可向宿主守护进程注入执行任意代码 (CVE-2026-145459)。"
+                    )
+                }
+
+                if containsMaliciousSQLiteAttach(norm) {
+                    emit(
+                        signature: "CVE-2026-145459:SQLiteAttachEscape",
+                        en: "SQLite database embeds an out-of-sandbox or obfuscated ATTACH DATABASE directive targeting system/traversal paths (CVE-2026-145459).",
+                        zh: "SQLite 数据库内嵌指向沙盒外系统路径或混淆表达式的 ATTACH DATABASE 挂载指令，可用于跨沙盒任意文件篡改 (CVE-2026-145459)。"
+                    )
+                }
+
+                let isSchemaDDL = norm.contains("create trigger")
+                    || norm.contains("create temp trigger")
+                    || norm.contains("create temporary trigger")
+                    || norm.contains("create view")
+                    || norm.contains("create virtual table")
+                if isSchemaDDL, let hitTarget = protectedSystemTargets.first(where: { norm.contains($0) }) {
+                    emit(
+                        signature: "CVE-2026-145459:SQLiteSystemTargetTrigger",
+                        en: "SQLite schema object (TRIGGER/VIEW/VIRTUAL TABLE) references protected iOS system asset '\(hitTarget)' (CVE-2026-145459 / BookRestore).",
+                        zh: "SQLite 模式定义（TRIGGER/VIEW/VIRTUAL TABLE）直接引用受保护系统文件 '\(hitTarget)'，符合 CVE-2026-145459 / BookRestore 越权利用特征。"
+                    )
+                }
+
+                if sawManifestTamperDetail == nil {
+                    let applicableTargets = isEmbeddedInAppOrContainer ? protectedSystemTargets : standaloneNonBackupSystemTargets
+                    if norm.contains("../") || norm.contains("..\\") {
+                        sawManifestTamperDetail = "path-traversal"
+                    } else if hasInjectedPathInBackupContainerDomain(norm, requireQuotedOrLeadingSlash: true) {
+                        sawManifestTamperDetail = "domain-path-injection"
+                    } else if let targetHit = applicableTargets.first(where: { norm.contains($0) }) {
+                        sawManifestTamperDetail = targetHit
+                    } else {
+                        let nsRange = NSRange(norm.startIndex..<norm.endIndex, in: norm)
+                        if sqlInjectionBreakoutRegex.firstMatch(in: norm, options: [], range: nsRange) != nil {
+                            sawManifestTamperDetail = "sql-injection"
+                        }
+                    }
+                }
+            }
+        }
+
+        if hasManifestFilesSchema {
+            if isEmbeddedInAppOrContainer, let hijackDetail = sawManifestTamperDetail ?? sawPrivilegedBackupDomain {
+                emit(
+                    signature: "CVE-2026-145459:MobileBackupManifestHijack",
+                    en: "Embedded MobileBackup Manifest.db database targets privileged system backup domain or path traversal (\(hijackDetail)), enabling arbitrary system file overwrite or backupd code execution (CVE-2026-145459).",
+                    zh: "内嵌的 MobileBackup Manifest.db 备份数据库指向系统特权备份域或路径穿越目标 (\(hijackDetail))，可劫持 backupd 覆盖系统文件或执行代码 (CVE-2026-145459)。"
+                )
+            } else if !isEmbeddedInAppOrContainer, let tamperDetail = sawManifestTamperDetail {
+                emit(
+                    signature: "CVE-2026-145459:MobileBackupManifestHijack",
+                    en: "MobileBackup Manifest.db contains path traversal, SQL injection, or restricted system-container tampering (\(tamperDetail)) matching CVE-2026-145459.",
+                    zh: "MobileBackup Manifest.db 备份清单存在路径穿越、SQL 注入或受限系统容器篡改特征 (\(tamperDetail))，符合 CVE-2026-145459 利用向量。"
+                )
+            }
+        }
+
+        if bookRestoreSchemaKind != .none,
+           let brTarget = sawBookRestoreTarget ?? detectBookRestoreTargetToken(
+               inRuns: runs,
+               decodedCols: decodedColumnValues,
+               schemaKind: bookRestoreSchemaKind,
+               isEmbeddedInAppOrContainer: isEmbeddedInAppOrContainer
+           ) {
+            indicators.append(ThreatIndicator(
+                signature: "BookRestore:WeaponizedSQLiteSeed",
+                description: WQLocale.pick(
+                    en: "BookRestore / bl_sbx SQLite download database redirects asset destination path to protected iOS system target (\(brTarget)), enabling arbitrary system file overwrite outside sandbox.",
+                    zh: "BookRestore / bl_sbx 图书或下载 SQLite 数据库将本地落盘路径重定向至受保护系统目标 (\(brTarget))，可跨沙盒覆写系统配置文件。"
+                ),
+                category: "BookRestore / bl_sbx Escape",
+                location: location,
+                severity: .highRisk
+            ))
+        }
+
+        return indicators
+    }
+
+    private static func matchesBookRestoreDownloadDDLKind(_ norm: String) -> BookRestoreSchemaKind {
+        var kind: BookRestoreSchemaKind = .none
+        if norm.contains("zbldownloadinfo") || norm.contains("zlocalpath") {
+            kind = kind.merged(with: .blDatabaseManager)
+        }
+        if norm.contains("create ") && norm.contains("table")
+            && containsSQLIdentifierToken(norm, token: "local_path")
+            && (containsSQLIdentifierToken(norm, token: "asset") || containsSQLIdentifierToken(norm, token: "download")) {
+            kind = kind.merged(with: .itunesDownloads)
+        }
+        return kind
+    }
+
+    private static func detectBookRestoreSchemaKind(inRuns runs: [String]) -> BookRestoreSchemaKind {
+        var kind: BookRestoreSchemaKind = .none
+        for run in runs {
+            let lower = run.lowercased()
+            if lower.contains("zbldownloadinfo") || lower.contains("zlocalpath") {
+                kind = kind.merged(with: .blDatabaseManager)
+            }
+            for norm in normalizedSQLCandidates(for: run) {
+                kind = kind.merged(with: matchesBookRestoreDownloadDDLKind(norm))
+            }
+            if kind == .both { return .both }
+        }
+        return kind
+    }
+
+    /// Checks whether `lower` contains a `/var/containers/shared/systemgroup/<container>/...` target that is NOT
+    /// `bookassetd`'s own legitimate Apple Books staging directory (`Documents/BLDownloadQueue/...` or `Documents/BLDatabaseManager/...`).
+    private static func detectSuspiciousSystemGroupPath(_ lower: String, allowOwnBooksStaging: Bool) -> String? {
+        let marker = "/var/containers/shared/systemgroup/"
+        guard lower.contains(marker) else { return nil }
+        var searchRange = lower.startIndex..<lower.endIndex
+        while let hit = lower.range(of: marker, range: searchRange) {
+            let afterMarker = lower[hit.upperBound...]
+            var endIdx = afterMarker.startIndex
+            while endIdx < afterMarker.endIndex {
+                let ch = afterMarker[endIdx]
+                if ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
+                    || ch == "'" || ch == "\"" || ch == "`" || ch == "," || ch == ")" || ch == ";" {
+                    break
+                }
+                endIdx = afterMarker.index(after: endIdx)
+            }
+            let subpath = String(afterMarker[..<endIdx])
+            let fullHitPath = marker + subpath
+            if !allowOwnBooksStaging {
+                return fullHitPath
+            }
+            if let slashIdx = subpath.firstIndex(of: "/") {
+                let containerSeg = String(subpath[..<slashIdx])
+                let rest = String(subpath[subpath.index(after: slashIdx)...])
+                let bookGroupLower = "systemgroup." + IOCTokenArmor.tBookDaemon.lowercased()
+                let blDirLower = String(IOCTokenArmor.tBookSQLite.split(separator: ".").first ?? "").lowercased()
+                let isForbiddenNamedSysGroup = containerSeg.hasPrefix("systemgroup.com.apple.")
+                    && containerSeg != bookGroupLower
+                let isOwnBooksStaging = !containerSeg.isEmpty
+                    && !containerSeg.contains("..")
+                    && !isForbiddenNamedSysGroup
+                    && (rest.hasPrefix("documents/bldownloadqueue") || (!blDirLower.isEmpty && rest.hasPrefix("documents/" + blDirLower)))
+                if !isOwnBooksStaging {
+                    return fullHitPath
+                }
+            } else {
+                return fullHitPath
+            }
+            searchRange = hit.upperBound..<lower.endIndex
+        }
+        return nil
+    }
+
+    private static func detectBookRestoreTargetToken(
+        inRuns runs: [String],
+        decodedCols: [String],
+        schemaKind: BookRestoreSchemaKind,
+        isEmbeddedInAppOrContainer: Bool
+    ) -> String? {
+        let allowOwnBooksMetadataAndStaging = (!isEmbeddedInAppOrContainer && schemaKind == .blDatabaseManager)
+        var protectedNeedles: [String] = [
+            IOCTokenArmor.tGestaltPlist.lowercased(),
+            IOCTokenArmor.tGestaltGroup.lowercased(),
+            "/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "tcc/" + IOCTokenArmor.tTCCDatabaseFile.lowercased(),
+            "cloudconfigurationdetails.plist",
+            "/var/containers/bundle/",
+            "/private/var/containers/bundle/",
+            "/var/db/",
+            "/private/var/db/",
+            "/system/library/"
+        ]
+        if !allowOwnBooksMetadataAndStaging {
+            protectedNeedles.append(IOCTokenArmor.tBookSQLite.lowercased())
+            protectedNeedles.append(IOCTokenArmor.tBookDaemon.lowercased())
+        }
+
+        for col in decodedCols {
+            let lowerCol = col.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerCol == ".." || lowerCol.contains("../") || lowerCol.contains("..\\")
+                || lowerCol.hasSuffix("/..") || lowerCol.hasSuffix("\\..") {
+                return "../"
+            }
+            if let hit = protectedNeedles.first(where: { lowerCol.contains($0) }) {
+                return hit
+            }
+            if let sgHit = detectSuspiciousSystemGroupPath(lowerCol, allowOwnBooksStaging: allowOwnBooksMetadataAndStaging) {
+                return sgHit
+            }
+        }
+        for run in runs {
+            let lower = run.lowercased()
+            if lower.contains("../") || lower.contains("..\\") {
+                return "../"
+            }
+            if let hit = protectedNeedles.first(where: { lower.contains($0) }) {
+                return hit
+            }
+            if let sgHit = detectSuspiciousSystemGroupPath(lower, allowOwnBooksStaging: allowOwnBooksMetadataAndStaging) {
+                return sgHit
+            }
+        }
+        return nil
     }
 }

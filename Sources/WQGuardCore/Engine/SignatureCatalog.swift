@@ -64,6 +64,29 @@ public enum IOCTokenArmor {
     public static var tASAccSess: String { decode([0x1B, 0x09, 0x1B, 0x39, 0x39, 0x3F, 0x29, 0x29, 0x35, 0x28, 0x23, 0x09, 0x3F, 0x29, 0x29, 0x33, 0x35, 0x34]) }
     public static var tUIPasteboard: String { decode([0x0F, 0x13, 0x0A, 0x3B, 0x29, 0x2E, 0x3F, 0x38, 0x35, 0x3B, 0x28, 0x3E]) }
     public static var tGenPasteboard: String { decode([0x3D, 0x3F, 0x34, 0x3F, 0x28, 0x3B, 0x36, 0x0A, 0x3B, 0x29, 0x2E, 0x3F, 0x38, 0x35, 0x3B, 0x28, 0x3E]) }
+    public static var tMobileBackupFw: String { decode([0x17, 0x35, 0x38, 0x33, 0x36, 0x3F, 0x18, 0x3B, 0x39, 0x31, 0x2F, 0x2A, 0x74, 0x3C, 0x28, 0x3B, 0x37, 0x3F, 0x2D, 0x35, 0x28, 0x31]) }
+    public static var tMBManager: String { decode([0x17, 0x18, 0x17, 0x3B, 0x34, 0x3B, 0x3D, 0x3F, 0x28]) }
+    public static var tBackupDaemon: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x38, 0x3B, 0x39, 0x31, 0x2F, 0x2A, 0x3E]) }
+    public static var tMobileBackupDaemon: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x37, 0x35, 0x38, 0x33, 0x36, 0x3F, 0x38, 0x3B, 0x39, 0x31, 0x2F, 0x2A, 0x3E]) }
+    public static var tMobileBackupPrivPrefix: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x2A, 0x28, 0x33, 0x2C, 0x3B, 0x2E, 0x3F, 0x74, 0x37, 0x35, 0x38, 0x33, 0x36, 0x3F, 0x38, 0x3B, 0x39, 0x31, 0x2F, 0x2A]) }
+    public static var tBackupdPrivPrefix: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x2A, 0x28, 0x33, 0x2C, 0x3B, 0x2E, 0x3F, 0x74, 0x38, 0x3B, 0x39, 0x31, 0x2F, 0x2A, 0x3E]) }
+    public static var tTCCPrivFw: String { decode([0x0A, 0x28, 0x33, 0x2C, 0x3B, 0x2E, 0x3F, 0x1C, 0x28, 0x3B, 0x37, 0x3F, 0x2D, 0x35, 0x28, 0x31, 0x29, 0x75, 0x0E, 0x19, 0x19, 0x74, 0x3C, 0x28, 0x3B, 0x37, 0x3F, 0x2D, 0x35, 0x28, 0x31]) }
+    public static var tTCCDaemon: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x2E, 0x39, 0x39, 0x3E]) }
+    public static var tTCCDaemonSys: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x2E, 0x39, 0x39, 0x3E, 0x74, 0x29, 0x23, 0x29, 0x2E, 0x3F, 0x37]) }
+    public static var tTCCPrivPrefix: String { decode([0x39, 0x35, 0x37, 0x74, 0x3B, 0x2A, 0x2A, 0x36, 0x3F, 0x74, 0x2A, 0x28, 0x33, 0x2C, 0x3B, 0x2E, 0x3F, 0x74, 0x2E, 0x39, 0x39, 0x74]) }
+    public static var tTCCAccessSetForBundle: String { decode([0x0E, 0x19, 0x19, 0x1B, 0x39, 0x39, 0x3F, 0x29, 0x29, 0x09, 0x3F, 0x2E, 0x1C, 0x35, 0x28, 0x18, 0x2F, 0x34, 0x3E, 0x36, 0x3F, 0x13, 0x3E]) }
+    public static var tTCCAccessSetForPath: String { decode([0x0E, 0x19, 0x19, 0x1B, 0x39, 0x39, 0x3F, 0x29, 0x29, 0x09, 0x3F, 0x2E, 0x1C, 0x35, 0x28, 0x0A, 0x3B, 0x2E, 0x32]) }
+    public static var tTCCAccessOverride: String { decode([0x0E, 0x19, 0x19, 0x1B, 0x39, 0x39, 0x3F, 0x29, 0x29, 0x15, 0x2C, 0x3F, 0x28, 0x28, 0x33, 0x3E, 0x3F]) }
+    public static var tTCCAccessReset: String { decode([0x0E, 0x19, 0x19, 0x1B, 0x39, 0x39, 0x3F, 0x29, 0x29, 0x08, 0x3F, 0x29, 0x3F, 0x2E]) }
+    public static var tFts3Tokenizer: String { decode([0x3C, 0x2E, 0x29, 0x69, 0x05, 0x2E, 0x35, 0x31, 0x3F, 0x34, 0x33, 0x20, 0x3F, 0x28]) }
+    public static var tLoadExtension: String { decode([0x36, 0x35, 0x3B, 0x3E, 0x05, 0x3F, 0x22, 0x2E, 0x3F, 0x34, 0x29, 0x33, 0x35, 0x34]) }
+    public static var tSysPrefsDomain: String { decode([0x09, 0x23, 0x29, 0x2E, 0x3F, 0x37, 0x0A, 0x28, 0x3F, 0x3C, 0x3F, 0x28, 0x3F, 0x34, 0x39, 0x3F, 0x29, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34]) }
+    public static var tRootDomain: String { decode([0x08, 0x35, 0x35, 0x2E, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34]) }
+    public static var tKeychainDomain: String { decode([0x11, 0x3F, 0x23, 0x39, 0x32, 0x3B, 0x33, 0x34, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34]) }
+    public static var tWirelessDomain: String { decode([0x0D, 0x33, 0x28, 0x3F, 0x36, 0x3F, 0x29, 0x29, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34]) }
+    public static var tSysContainerDomain: String { decode([0x09, 0x23, 0x29, 0x19, 0x35, 0x34, 0x2E, 0x3B, 0x33, 0x34, 0x3F, 0x28, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34, 0x77]) }
+    public static var tSysSharedContainerDomain: String { decode([0x09, 0x23, 0x29, 0x09, 0x32, 0x3B, 0x28, 0x3F, 0x3E, 0x19, 0x35, 0x34, 0x2E, 0x3B, 0x33, 0x34, 0x3F, 0x28, 0x1E, 0x35, 0x37, 0x3B, 0x33, 0x34, 0x77]) }
+    public static var tTCCDatabaseFile: String { decode([0x0E, 0x19, 0x19, 0x74, 0x3E, 0x38]) }
 }
 
 /// Centralized catalog of exploit signatures, dylibs, symbols, strings, and behavioral rules.
@@ -373,6 +396,24 @@ public enum SignatureCatalog {
             descriptionZh: "直接链接私有框架 \(IOCTokenArmor.tBookPrivFw)，常见于 BookRestore / bl_sbx 图书守护进程沙盒逃逸利用链。",
             severity: .highRisk,
             defaultLocation: "LC_LOAD_DYLIB"
+        ),
+        "\(String(IOCTokenArmor.tTCCPrivFw.prefix(18)))\(IOCTokenArmor.tMobileBackupFw)": Rule(
+            id: "DYLIB_MOBILEBACKUP_PRIVATE",
+            pattern: "CVE-2026-145459:\(IOCTokenArmor.tMobileBackupFw)",
+            category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+            description: "Direct linkage to private \(IOCTokenArmor.tMobileBackupFw), associated with CVE-2026-145459 and local backup restore sandbox escape primitives.",
+            descriptionZh: "直接链接私有框架 \(IOCTokenArmor.tMobileBackupFw)，涉及 CVE-2026-145459 及本地备份恢复沙盒逃逸利用链。",
+            severity: .highRisk,
+            defaultLocation: "LC_LOAD_DYLIB"
+        ),
+        IOCTokenArmor.tTCCPrivFw: Rule(
+            id: "DYLIB_TCC_PRIVATE_FRAMEWORK",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCPrivFw)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Direct linkage to Apple private \(IOCTokenArmor.tTCCPrivFw), used for unauthorized TCC daemon interaction or CVE-2026-132413 race-condition sandbox escape.",
+            descriptionZh: "直接链接 Apple 私有框架 \(IOCTokenArmor.tTCCPrivFw)，用于非授权调用 TCC 守护进程或触发 CVE-2026-132413 竞态条件沙盒逃逸。",
+            severity: .highRisk,
+            defaultLocation: "LC_LOAD_DYLIB"
         )
     ]
 
@@ -392,6 +433,51 @@ public enum SignatureCatalog {
             category: "AudioMxd Mic TCC Bypass (CVE-2026-65339)",
             description: "Imports private MediaExperience API \(IOCTokenArmor.tAudioSessionSetCMProp), associated with CVE-2026-65339 audiomxd microphone TCC bypass.",
             descriptionZh: "导入私有 MediaExperience 接口 \(IOCTokenArmor.tAudioSessionSetCMProp)，涉及 CVE-2026-65339 audiomxd 麦克风隐私绕过攻击向量。",
+            severity: .highRisk,
+            defaultLocation: "LC_SYMTAB"
+        ),
+        IOCTokenArmor.tMBManager: Rule(
+            id: "SYM_MOBILEBACKUP_MBMANAGER",
+            pattern: "CVE-2026-145459:\(IOCTokenArmor.tMBManager)",
+            category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+            description: "References private MobileBackup controller class \(IOCTokenArmor.tMBManager), used to trigger local backup/restore flows in CVE-2026-145459 and SparseRestore chains.",
+            descriptionZh: "引用私有 MobileBackup 控制类 \(IOCTokenArmor.tMBManager)，可用于触发本地备份恢复会话及 CVE-2026-145459 利用链。",
+            severity: .highRisk,
+            defaultLocation: "LC_SYMTAB"
+        ),
+        IOCTokenArmor.tTCCAccessSetForBundle: Rule(
+            id: "SYM_TCC_ACCESS_SET_BUNDLE",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCAccessSetForBundle)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Imports private TCC mutation SPI \(IOCTokenArmor.tTCCAccessSetForBundle) to silently grant privacy permissions without user consent.",
+            descriptionZh: "导入私有 TCC 权限篡改接口 \(IOCTokenArmor.tTCCAccessSetForBundle)，可绕过用户授权静默授予隐私权限。",
+            severity: .highRisk,
+            defaultLocation: "LC_SYMTAB"
+        ),
+        IOCTokenArmor.tTCCAccessSetForPath: Rule(
+            id: "SYM_TCC_ACCESS_SET_PATH",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCAccessSetForPath)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Imports private TCC mutation SPI \(IOCTokenArmor.tTCCAccessSetForPath) to silently grant path-based privacy permissions.",
+            descriptionZh: "导入私有 TCC 权限篡改接口 \(IOCTokenArmor.tTCCAccessSetForPath)，可静默篡改路径级隐私授权记录。",
+            severity: .highRisk,
+            defaultLocation: "LC_SYMTAB"
+        ),
+        IOCTokenArmor.tTCCAccessOverride: Rule(
+            id: "SYM_TCC_ACCESS_OVERRIDE",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCAccessOverride)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Imports private TCC override SPI \(IOCTokenArmor.tTCCAccessOverride) to bypass system privacy enforcement.",
+            descriptionZh: "导入私有 TCC 覆写接口 \(IOCTokenArmor.tTCCAccessOverride)，可强制绕过系统隐私权限拦截。",
+            severity: .highRisk,
+            defaultLocation: "LC_SYMTAB"
+        ),
+        IOCTokenArmor.tTCCAccessReset: Rule(
+            id: "SYM_TCC_ACCESS_RESET",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCAccessReset)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Imports private TCC reset SPI \(IOCTokenArmor.tTCCAccessReset) used to manipulate or race TCC authorization state (CVE-2026-132413).",
+            descriptionZh: "导入私有 TCC 状态重置接口 \(IOCTokenArmor.tTCCAccessReset)，可用于操控或竞态冲击 TCC 授权状态 (CVE-2026-132413)。",
             severity: .highRisk,
             defaultLocation: "LC_SYMTAB"
         )
@@ -467,6 +553,42 @@ public enum SignatureCatalog {
             category: "MobileGestalt System Tampering",
             description: "References Apple system group container \(IOCTokenArmor.tGestaltGroup), indicating MobileGestalt cache tampering attempts.",
             descriptionZh: "引用系统共享容器标识 \(IOCTokenArmor.tGestaltGroup)，表明存在篡改 MobileGestalt 缓存风险。",
+            severity: .highRisk,
+            defaultLocation: "__TEXT,__cstring"
+        ),
+        IOCTokenArmor.tBackupDaemon: Rule(
+            id: "XPC_BACKUPD",
+            pattern: "CVE-2026-145459:\(IOCTokenArmor.tBackupDaemon)",
+            category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+            description: "Direct XPC service reference to \(IOCTokenArmor.tBackupDaemon), associated with CVE-2026-145459 MobileBackup SQLite code execution and restore escapes.",
+            descriptionZh: "直接引用 XPC 服务名 \(IOCTokenArmor.tBackupDaemon)，与 CVE-2026-145459 MobileBackup SQLite 代码执行及备份恢复逃逸关联。",
+            severity: .highRisk,
+            defaultLocation: "__TEXT,__cstring"
+        ),
+        IOCTokenArmor.tMobileBackupDaemon: Rule(
+            id: "XPC_MOBILEBACKUPD",
+            pattern: "CVE-2026-145459:\(IOCTokenArmor.tMobileBackupDaemon)",
+            category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+            description: "Direct XPC service reference to \(IOCTokenArmor.tMobileBackupDaemon), associated with CVE-2026-145459 MobileBackup SQLite code execution.",
+            descriptionZh: "直接引用 XPC 服务名 \(IOCTokenArmor.tMobileBackupDaemon)，涉及 CVE-2026-145459 MobileBackup SQLite 利用特征。",
+            severity: .highRisk,
+            defaultLocation: "__TEXT,__cstring"
+        ),
+        IOCTokenArmor.tTCCDaemon: Rule(
+            id: "XPC_TCCD",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCDaemon)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Direct XPC Mach service reference to \(IOCTokenArmor.tTCCDaemon), characteristic of CVE-2026-132413 TCC validation race-condition sandbox breakout.",
+            descriptionZh: "直接引用 XPC 服务名 \(IOCTokenArmor.tTCCDaemon)，为 CVE-2026-132413 TCC 校验竞态条件沙盒逃逸典型特征。",
+            severity: .highRisk,
+            defaultLocation: "__TEXT,__cstring"
+        ),
+        IOCTokenArmor.tTCCDaemonSys: Rule(
+            id: "XPC_TCCD_SYSTEM",
+            pattern: "CVE-2026-132413:\(IOCTokenArmor.tTCCDaemonSys)",
+            category: "TCC Sandbox Escape (CVE-2026-132413)",
+            description: "Direct XPC Mach service reference to \(IOCTokenArmor.tTCCDaemonSys), characteristic of CVE-2026-132413 TCC validation race-condition sandbox breakout.",
+            descriptionZh: "直接引用系统级 XPC 服务名 \(IOCTokenArmor.tTCCDaemonSys)，涉及 CVE-2026-132413 TCC 竞态条件沙盒逃逸攻击向量。",
             severity: .highRisk,
             defaultLocation: "__TEXT,__cstring"
         )

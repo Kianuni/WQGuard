@@ -242,7 +242,7 @@ final class AdversarialV130Round9PipelineSystemTests: XCTestCase {
 
     func test_r9_cliScopedWhitelistRestoration_andFirmwareRadarOutputSanitization() async throws {
         // 1. CLI --whitelist must be scoped to the single invocation and cleaned up via defer
-        let res = try await runCLIInProcess(["--whitelist", "com.r9.ephemeral.cli", "--firmware-radar=27.3"])
+        let res = try await runCLIInProcess(["--whitelist", "com.r9.ephemeral.cli", "--firmware-radar=27.3.1"])
         XCTAssertEqual(res.code, 0)
         XCTAssertNil(
             WhitelistEngine.shared.tool(named: "CLI-Whitelist-com.r9.ephemeral.cli"),
@@ -646,19 +646,21 @@ final class AdversarialV130Round9PipelineSystemTests: XCTestCase {
     // MARK: - 11. Firmware Rapid Security Response (a)/(b) & CLI Scan Target Routing (.tipa / .app / Mach-O / Non-Mach-O)
 
     func test_r9_firmwareRapidSecurityResponse_andCLIScanRoutingOnTipaAppMachOAndRegularFile() async throws {
-        // 1. Apple post-GA Rapid Security Response suffixes "(a)" / "(b)" on patched iOS 27.3 must evaluate .safe
-        for rsr in ["iOS 27.3 (a)", "27.3 (b)", "iPadOS 27.3 (a)"] {
+        // 1. Apple post-GA Rapid Security Response suffixes "(a)" / "(b)" on patched iOS 27.3.1 must evaluate .safe
+        for rsr in ["iOS 27.3.1 (a)", "27.3.1 (b)", "iPadOS 27.3.1 (a)"] {
             let ver = try XCTUnwrap(SystemOSVersion(string: rsr))
             XCTAssertNil(ver.prerelease, "RSR suffix '\(rsr)' must not be misparsed as an alpha/beta build")
             let report = FirmwarePostureEngine.shared.evaluate(osVersion: ver)
             XCTAssertEqual(report.exposedCount, 0, "Patched RSR '\(rsr)' must report 0 exposed CVEs")
             XCTAssertEqual(report.overallRiskTier, .safe)
         }
-        // Genuine compact alpha/beta strings ("27.3a", "27.3-beta1") must still be flagged as pre-release
-        let alphaVer = try XCTUnwrap(SystemOSVersion(string: "27.3a"))
-        XCTAssertNotNil(alphaVer.prerelease)
-        let alphaReport = FirmwarePostureEngine.shared.evaluate(osVersion: alphaVer)
-        XCTAssertGreaterThan(alphaReport.exposedCount, 0)
+        // Genuine compact alpha/beta strings ("27.3a", "27.3.1a") must still be flagged as pre-release
+        for alphaRaw in ["27.3a", "27.3.1a", "27.3.1-beta1"] {
+            let alphaVer = try XCTUnwrap(SystemOSVersion(string: alphaRaw))
+            XCTAssertNotNil(alphaVer.prerelease)
+            let alphaReport = FirmwarePostureEngine.shared.evaluate(osVersion: alphaVer)
+            XCTAssertGreaterThan(alphaReport.exposedCount, 0, "Pre-release '\(alphaRaw)' must fail closed as exposed")
+        }
 
         // 2. Build a standalone ARM64 Mach-O with svc #0x80, an .app bundle, and a .tipa archive; verify CLI `scan` returns exit 1 (HIGH_RISK)!
         let svcBin = SyntheticMachOGenerator.shared.generateThin(config: .init(

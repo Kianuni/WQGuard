@@ -176,11 +176,23 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             "com.apple.private.MobileContainerManager.allowed",
             "com.apple.private.security.storage.AppDataContainers"
         ]
+        let hasExplicitAppStoreSigner = (dict["SignerIdentity"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "apple iphone os application signing"
+            && (dict["ProfileValidated"] as? Bool != true)
         for (k, v) in entDict {
             let isRestrictedNumericBool = numericBoolKeys.contains(k)
                 || InstalledAppRegistryScanner.matchesRestricted2026PrivateEntitlementPrefix(k)
+                || k.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
                 || k.hasPrefix(ExpandedThreatCatalog.photosEntitlementPrefix)
                 || k == ExpandedThreatCatalog.photosBourgeoisieEntitlement
+            let allowsEmptyPlaceholderAsInactive = k.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
+                || k.hasPrefix(IOCTokenArmor.tMobileBackupPrivPrefix)
+                || k.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
+                || k.hasPrefix(ExpandedThreatCatalog.photosEntitlementPrefix)
+                || k == ExpandedThreatCatalog.photosBourgeoisieEntitlement
+                || collectionCapableEscapeKeys.contains(k)
+                || (hasExplicitAppStoreSigner && InstalledAppRegistryScanner.matchesRestricted2026PrivateEntitlementPrefix(k))
             if let b = v as? Bool {
                 boolEnts[k] = b
             } else if let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
@@ -190,7 +202,24 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             } else if collectionCapableEscapeKeys.contains(k), !extractTrimmedStrings(v).isEmpty {
                 boolEnts[k] = true
             } else if let s = v as? String {
-                strEnts[k] = s
+                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    if allowsEmptyPlaceholderAsInactive {
+                        boolEnts[k] = false
+                    }
+                } else {
+                    strEnts[k] = trimmed
+                }
+            } else if let arr = v as? [Any] {
+                if ExpandedThreatCatalog.isInactiveEntitlementValue(arr) {
+                    if allowsEmptyPlaceholderAsInactive {
+                        boolEnts[k] = false
+                    }
+                }
+            } else if let dictVal = v as? [String: Any] {
+                if ExpandedThreatCatalog.isInactiveEntitlementValue(dictVal) && allowsEmptyPlaceholderAsInactive {
+                    boolEnts[k] = false
+                }
             }
         }
 
@@ -198,12 +227,18 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
         let keychainGroups = extractTrimmedStrings(entDict["keychain-access-groups"])
 
         var tccServices: [String] = []
-        for tccKey in ["com.apple.private.tcc.allow", "com.apple.private.tcc.allow-prompting"] {
+        let tccPrefix = IOCTokenArmor.tTCCPrivPrefix
+        for tccKey in entDict.keys.sorted() where tccKey.hasPrefix(tccPrefix) {
             guard let rawTCC = entDict[tccKey] else { continue }
+            if ExpandedThreatCatalog.isInactiveEntitlementValue(rawTCC) {
+                continue
+            }
             let extracted = extractTrimmedStrings(rawTCC)
             if !extracted.isEmpty {
-                tccServices.append(contentsOf: extracted)
-            } else if (rawTCC as? Bool == true) || (parseIntegerBool(rawTCC) == true) {
+                for item in extracted where !tccServices.contains(item) {
+                    tccServices.append(item)
+                }
+            } else if !tccServices.contains(tccKey) {
                 tccServices.append(tccKey)
             }
         }
@@ -263,7 +298,8 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             ?? (dict["bundleVersion"] as? String)
             ?? "1.0"
 
-        let isDefaultApp = (dict["defaultApp"] as? Bool) ?? false
+        let isDefaultApp = ((dict["defaultApp"] as? Bool) ?? false)
+            || ((dict["systemApp"] as? Bool) ?? false)
         let isInternalApp = (dict["internalApp"] as? Bool) ?? false
         let builtByDeveloper = (dict["builtByDeveloper"] as? Bool) ?? false
 
@@ -475,12 +511,54 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
         let hasAppStoreMetadata: Bool
         let signerIdentity: String?
 
+        let hasAcceptableAppleDeviceCtlSigner: Bool = {
+            guard let sig = explicitSignerRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !sig.isEmpty else {
+                return true
+            }
+            return sig == "apple iphone os application signing"
+                || sig == "software signing"
+                || sig == "apple code signing certification authority"
+        }()
+        let hasAcceptableAppleDeviceCtlTeam: Bool = {
+            guard let tid = teamId?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                  !tid.isEmpty else {
+                return true
+            }
+            return InstalledAppRegistryScanner.knownAppleFirstPartyTeamIds.contains(tid)
+        }()
+        let hasFullSandboxDisableInDeviceCtl = (boolEnts["com.apple.private.security.no-sandbox"] == true)
+            || (boolEnts["com.apple.private.security.no-container"] == true)
+        let hasDisqualifyingDeviceCtlEscape = (boolEnts["get-task-allow"] == true)
+            || (boolEnts["com.apple.private.security.container-required"] == false)
+            || ((!isDefaultApp && !isInternalApp) && hasFullSandboxDisableInDeviceCtl)
+
+        let isCanonicalFirstPartyAppleDeviceCtl = !builtByDeveloper
+            && !explicitNotAppStore
+            && !profileValidated
+            && !isExplicitAdHocOrLdidSigner
+            && hasAcceptableAppleDeviceCtlSigner
+            && hasAcceptableAppleDeviceCtlTeam
+            && !hasDisqualifyingDeviceCtlEscape
+            && InstalledAppRegistryScanner.isCanonicalRemovableAppleStockBundleId(lowerBid)
+            && groupSet.allSatisfy { InstalledAppRegistryScanner.isPermittedAppGroupForAppleSystemRecord($0) }
+            && !hasWildcardKC
+
         if builtByDeveloper {
             hasAppStoreMetadata = false
             signerIdentity = explicitSignerRaw ?? "Apple Development (CoreDevice)"
         } else if isEnterpriseFlag {
             hasAppStoreMetadata = false
             signerIdentity = explicitSignerRaw ?? "iPhone Distribution (Enterprise)"
+        } else if isCanonicalFirstPartyAppleDeviceCtl {
+            hasAppStoreMetadata = !isDefaultApp && !isInternalApp
+            if let explicitSignerRaw {
+                signerIdentity = explicitSignerRaw
+            } else if hasFullSandboxDisableInDeviceCtl {
+                signerIdentity = nil
+            } else {
+                signerIdentity = "Apple iPhone OS Application Signing"
+            }
         } else if explicitNotAppStore || profileValidated || hasEscapeOrPlatformEnt {
             hasAppStoreMetadata = false
             signerIdentity = explicitSignerRaw ?? (isAdHocFlag ? "Ad Hoc" : nil)
@@ -920,8 +998,10 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
     /// Official Apple-owned applications whose legacy bundle identifiers do not start with `com.apple.`,
     /// accepted ONLY when cryptographically signed by Apple App Store / Apple OS without a provisioning profile.
     private static let appleOwnedNonComAppleBundleIds: Set<String> = [
+        "com.shazam.shazam",
         "com.shazam.shazamapp",
         "com.shazam.encore.shazam",
+        "developer.apple.wwdc-release",
         "is.workflow.my.app"
     ]
 
@@ -999,7 +1079,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
         canonicalRemovableAppleStockBundleIds.contains(lowerBid)
     }
 
-    private static let knownAppleFirstPartyTeamIds: Set<String> = [
+    fileprivate static let knownAppleFirstPartyTeamIds: Set<String> = [
         "0000000000",
         "APPLE",
         "59GAB85EFG",
@@ -1073,6 +1153,8 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             "systemgroup.apple.",
             "group.net.apple.",
             "group.org.apple.",
+            "group.developer.apple.",
+            "developer.apple.",
             "group.is.workflow.",
             "is.workflow.",
             "group.com.icloud.",
@@ -1134,6 +1216,8 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                     "systemgroup.apple.",
                     "group.net.apple.",
                     "group.org.apple.",
+                    "group.developer.apple.",
+                    "developer.apple.",
                     "is.workflow.",
                     "group.is.workflow.",
                     "group.com.icloud.",
@@ -1380,6 +1464,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             if effectiveAppId.contains("*")
                 || (effectiveAppId.contains(".")
                     && !effectiveAppId.hasPrefix("com.apple.")
+                    && !effectiveAppId.hasPrefix("developer.apple.")
                     && !effectiveAppId.hasPrefix("is.workflow.")
                     && !effectiveAppId.hasPrefix("com.shazam.")) {
                 return false
@@ -2131,7 +2216,9 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
         "com.apple.private.bookassetd",
         IOCTokenArmor.tStorePrivPrefix,
         "com.apple.private.MobileGestalt",
-        "com.apple.private.accessorysetupkit"
+        "com.apple.private.accessorysetupkit",
+        IOCTokenArmor.tMobileBackupPrivPrefix,
+        IOCTokenArmor.tBackupdPrivPrefix
     ]
 
     internal static func matchesRestricted2026PrivateEntitlementPrefix(_ key: String) -> Bool {
@@ -2429,26 +2516,49 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             matchedSignatures.insert("platform-application")
         }
 
-        // 2. TCC Silent Privacy Bypass Entitlements
+        // 2. TCC Silent Privacy Bypass & TCC Manager Entitlements
         if !record.tccAllowedServices.isEmpty {
             let joined = record.tccAllowedServices.joined(separator: ", ")
+            let tccAllowKey = IOCTokenArmor.tTCCPrivPrefix + "allow"
+            let tccAllowPromptingKey = IOCTokenArmor.tTCCPrivPrefix + "allow-prompting"
+            let activeTCCKeys = record.allEntitlementKeys.sorted().filter {
+                $0.hasPrefix(IOCTokenArmor.tTCCPrivPrefix) && record.booleanEntitlements[$0] != false
+            }
+            let primaryTCCKey: String = {
+                if activeTCCKeys.contains(tccAllowKey) || record.booleanEntitlements[tccAllowKey] == true {
+                    return tccAllowKey
+                }
+                if activeTCCKeys.contains(tccAllowPromptingKey) || record.booleanEntitlements[tccAllowPromptingKey] == true {
+                    return tccAllowPromptingKey
+                }
+                return activeTCCKeys.first ?? tccAllowKey
+            }()
             indicators.append(ThreatIndicator(
-                signature: "com.apple.private.tcc.allow",
+                signature: primaryTCCKey,
                 description: WQLocale.pick(
-                    en: "Holds silent TCC privacy bypass entitlements (\(joined)), allowing background reads of Photos, Contacts, Microphone, or Pasteboard without consent prompts.",
-                    zh: "已安装应用持有 TCC 隐私免授权特权 (\(joined))，可在不弹出系统授权框的情况下静默读取相册、通讯录、麦克风或剪贴板！"
+                    en: "Holds private TCC privacy/manager entitlements (\(joined)), allowing unauthorized TCC daemon control or silent reads of Photos, Contacts, Microphone, or Pasteboard without consent prompts (CVE-2026-132413).",
+                    zh: "已安装应用持有私有 TCC 隐私免授权或管理特权 (\(joined))，可非授权操控 TCC 守护进程或静默读取相册、通讯录、麦克风与剪贴板 (CVE-2026-132413)！"
                 ),
                 category: "TCC Privacy Bypass",
                 location: "installation_proxy Entitlements",
                 severity: .highRisk
             ))
-            matchedSignatures.insert("com.apple.private.tcc.allow")
+            matchedSignatures.insert(primaryTCCKey)
+            for extraTCCKey in activeTCCKeys where extraTCCKey != primaryTCCKey {
+                matchedSignatures.insert(extraTCCKey)
+            }
         }
 
         // 3. Private Photos & Restricted 2026 Bypass Entitlements
         var rawEntMap: [String: Any] = [:]
         for k in record.allEntitlementKeys {
-            rawEntMap[k] = record.booleanEntitlements[k] ?? record.stringEntitlements[k] ?? true
+            if let b = record.booleanEntitlements[k] {
+                rawEntMap[k] = b
+            } else if let s = record.stringEntitlements[k] {
+                rawEntMap[k] = s
+            } else {
+                rawEntMap[k] = true
+            }
         }
         for (k, v) in record.booleanEntitlements {
             rawEntMap[k] = v
@@ -2504,6 +2614,18 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 cryptid: cryptid
             )
             for ind in accessoryInds {
+                indicators.append(ind)
+                matchedSignatures.insert(ind.signature)
+            }
+
+            let mobileBackupInds = ExpandedThreatCatalog.evaluateMobileBackupAndTCCBypass(
+                linkedDylibs: [],
+                symbols: [],
+                textStrings: [],
+                entitlements: rawEntMap,
+                cryptid: cryptid
+            )
+            for ind in mobileBackupInds {
                 indicators.append(ind)
                 matchedSignatures.insert(ind.signature)
             }
@@ -2648,7 +2770,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 indicators.append(ThreatIndicator(
                     signature: bgSig,
                     description: WQLocale.pick(
-                        en: "Sideloaded app declares persistent background execution modes (\(mStr)). Combined with UIPasteboard this can silently harvest copied credentials; correlate the .ipa for binary inspection.",
+                        en: "Sideloaded app declares persistent background execution modes (\(mStr)). Combined with \(IOCTokenArmor.tUIPasteboard) this can silently harvest copied credentials; correlate the .ipa for binary inspection.",
                         zh: "已安装侧载应用开启了常驻后台模式 (\(mStr))。若配合剪贴板接口可在后台静默窃取复制的助记词/密码，建议关联本地 IPA 核验二进制符号。"
                     ),
                     category: "Persistent Background Execution",

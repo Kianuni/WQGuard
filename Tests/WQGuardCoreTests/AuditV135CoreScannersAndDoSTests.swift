@@ -781,9 +781,9 @@ final class AuditV135CoreScannersAndDoSTests: XCTestCase {
 
         // 6. Regular temp dir overwrite succeeds
         let realOut = base.appendingPathComponent("valid_out.json")
-        let ok1 = try await runCLIInProcess(["--firmware-radar", "27.3", "--format", "json", "-o", realOut.path])
+        let ok1 = try await runCLIInProcess(["--firmware-radar", "27.3.1", "--format", "json", "-o", realOut.path])
         XCTAssertEqual(ok1.code, 0)
-        let ok2 = try await runCLIInProcess(["--firmware-radar", "27.3", "--format", "json", "-o", realOut.path])
+        let ok2 = try await runCLIInProcess(["--firmware-radar", "27.3.1", "--format", "json", "-o", realOut.path])
         XCTAssertEqual(ok2.code, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: realOut.path))
     }

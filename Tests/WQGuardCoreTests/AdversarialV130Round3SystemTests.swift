@@ -224,15 +224,15 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
     // MARK: - 1. Exhaustive 13-CVE Multi-Branch Boundary Matrix (iOS 17.7 - 28.0)
 
     func test_round3_firmwarePosture_exhaustive13CVEMultiBranchBoundaryMatrix() {
-        XCTAssertEqual(FirmwareCVEID.allCases.count, 13)
-        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 13)
+        XCTAssertEqual(FirmwareCVEID.allCases.count, 19)
+        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 19)
         XCTAssertEqual(
             Set(FirmwarePostureEngine.allVulnerabilities.map(\.cveId)),
             Set(FirmwareCVEID.allCases)
         )
 
         let engine = FirmwarePostureEngine.shared
-        let all13 = Set(FirmwareCVEID.allCases)
+        let all19 = Set(FirmwareCVEID.allCases)
         let validCategories = Set(MitigationCategory.allCases)
 
         struct VersionExpectation {
@@ -243,110 +243,139 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             let expectedTier: RiskTier
         }
 
-        let fiveRemainingThrough27_2_0: Set<FirmwareCVEID> = [
-            .worseQuery0day,
+        let dec2026Six: Set<FirmwareCVEID> = [
+            .mobileBackupSQLite0day,
+            .boringSSLCertBypass,
+            .webkitPrivateRelayLeak,
+            .tccRaceSandboxEscape,
+            .sandboxFaceTimeEscape,
+            .apfsKernelOOB
+        ]
+        let dec21Three: Set<FirmwareCVEID> = [
+            .mobileBackupSQLite0day,
+            .boringSSLCertBypass,
+            .webkitPrivateRelayLeak
+        ]
+        let elevenRemainingThrough27_2_0: Set<FirmwareCVEID> = Set([
+            FirmwareCVEID.worseQuery0day,
             .brotliOOB,
             .appIntentsBypass,
             .imessageGroup,
             .bluetoothAirPlay
-        ]
+        ]).union(dec2026Six)
 
         let matrix: [VersionExpectation] = [
             // Legacy iOS 17.7: excludes worseQuery0day (<26), accessorySetupBluetooth (<18), bookRestoreEscape (<18)
             .init(
                 major: 17, minor: 7, patch: 0,
-                expectedExposed: all13.subtracting([.worseQuery0day, .accessorySetupBluetooth, .bookRestoreEscape]),
+                expectedExposed: all19.subtracting([.worseQuery0day, .accessorySetupBluetooth, .bookRestoreEscape]),
                 expectedTier: .highRisk
             ),
             // iOS 18 branch transitions
             .init(
                 major: 18, minor: 0, patch: 0,
-                expectedExposed: all13.subtracting([.worseQuery0day]),
+                expectedExposed: all19.subtracting([.worseQuery0day]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 18, minor: 7, patch: 4,
-                expectedExposed: all13.subtracting([.worseQuery0day]),
+                expectedExposed: all19.subtracting([.worseQuery0day]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 18, minor: 7, patch: 5,
-                expectedExposed: all13.subtracting([.worseQuery0day, .dyldZeroDay]),
+                expectedExposed: all19.subtracting([.worseQuery0day, .dyldZeroDay]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 18, minor: 7, patch: 10,
-                expectedExposed: all13.subtracting([.worseQuery0day, .dyldZeroDay]),
+                expectedExposed: all19.subtracting([.worseQuery0day, .dyldZeroDay]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 18, minor: 7, patch: 11,
-                expectedExposed: all13.subtracting([.worseQuery0day, .dyldZeroDay, .coreGraphics2D, .audioMxdBypass]),
+                expectedExposed: all19.subtracting([.worseQuery0day, .dyldZeroDay, .coreGraphics2D, .audioMxdBypass]),
                 expectedTier: .highRisk
             ),
-            // iOS 25.9.9: all except worseQuery0day (12)
+            .init(
+                major: 18, minor: 7, patch: 13,
+                expectedExposed: all19.subtracting([.worseQuery0day, .dyldZeroDay, .coreGraphics2D, .audioMxdBypass, .boringSSLCertBypass]),
+                expectedTier: .highRisk
+            ),
+            // iOS 25.9.9: all except worseQuery0day (18)
             .init(
                 major: 25, minor: 9, patch: 9,
-                expectedExposed: all13.subtracting([.worseQuery0day]),
+                expectedExposed: all19.subtracting([.worseQuery0day]),
                 expectedTier: .highRisk
             ),
             // iOS 26 branch transitions
-            .init(major: 26, minor: 0, patch: 0, expectedExposed: all13, expectedTier: .highRisk),
-            .init(major: 26, minor: 1, patch: 9, expectedExposed: all13, expectedTier: .highRisk),
+            .init(major: 26, minor: 0, patch: 0, expectedExposed: all19, expectedTier: .highRisk),
+            .init(major: 26, minor: 1, patch: 9, expectedExposed: all19, expectedTier: .highRisk),
             .init(
                 major: 26, minor: 2, patch: 0,
-                expectedExposed: all13.subtracting([.bookRestoreEscape]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 3, patch: 0,
-                expectedExposed: all13.subtracting([.bookRestoreEscape, .dyldZeroDay]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape, .dyldZeroDay]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 6, patch: 0,
-                expectedExposed: all13.subtracting([.bookRestoreEscape, .dyldZeroDay]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape, .dyldZeroDay]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 6, patch: 1,
-                expectedExposed: all13.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 7, patch: 0,
-                expectedExposed: all13.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 7, patch: 1,
-                expectedExposed: all13.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass, .coreGraphics2D]),
+                expectedExposed: all19.subtracting([.bookRestoreEscape, .dyldZeroDay, .audioMxdBypass, .coreGraphics2D]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 7, patch: 2,
-                expectedExposed: fiveRemainingThrough27_2_0,
+                expectedExposed: elevenRemainingThrough27_2_0,
                 expectedTier: .highRisk
             ),
             .init(
                 major: 26, minor: 7, patch: 3,
-                expectedExposed: [.worseQuery0day],
+                expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec2026Six),
+                expectedTier: .highRisk
+            ),
+            .init(
+                major: 26, minor: 7, patch: 4,
+                expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec21Three),
+                expectedTier: .highRisk
+            ),
+            .init(
+                major: 26, minor: 7, patch: 5,
+                expectedExposed: [.worseQuery0day, .mobileBackupSQLite0day, .webkitPrivateRelayLeak],
                 expectedTier: .highRisk
             ),
             // iOS 27 & 28 branch transitions
             .init(
                 major: 27, minor: 0, patch: 0,
-                expectedExposed: all13.subtracting([.coreGraphics2D, .audioMxdBypass, .dyldZeroDay, .bookRestoreEscape]),
+                expectedExposed: all19.subtracting([.coreGraphics2D, .audioMxdBypass, .dyldZeroDay, .bookRestoreEscape]),
                 expectedTier: .highRisk
             ),
             .init(
                 major: 27, minor: 2, patch: 0,
-                expectedExposed: fiveRemainingThrough27_2_0,
+                expectedExposed: elevenRemainingThrough27_2_0,
                 expectedTier: .highRisk
             ),
-            .init(major: 27, minor: 2, patch: 1, expectedExposed: [.worseQuery0day], expectedTier: .highRisk),
-            .init(major: 27, minor: 2, patch: 9, expectedExposed: [.worseQuery0day], expectedTier: .highRisk),
-            .init(major: 27, minor: 3, patch: 0, expectedExposed: [], expectedTier: .safe),
+            .init(major: 27, minor: 2, patch: 1, expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec2026Six), expectedTier: .highRisk),
+            .init(major: 27, minor: 2, patch: 9, expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec2026Six), expectedTier: .highRisk),
+            .init(major: 27, minor: 3, patch: 0, expectedExposed: dec21Three, expectedTier: .highRisk),
+            .init(major: 27, minor: 3, patch: 1, expectedExposed: [], expectedTier: .safe),
             .init(major: 28, minor: 0, patch: 0, expectedExposed: [], expectedTier: .safe)
         ]
 
@@ -364,12 +393,12 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             let report = engine.evaluate(osVersion: ver)
-            XCTAssertEqual(report.totalEvaluated, 13, "iOS \(label): totalEvaluated must be 13")
+            XCTAssertEqual(report.totalEvaluated, 19, "iOS \(label): totalEvaluated must be 19")
             XCTAssertEqual(report.exposedCount, entry.expectedExposed.count, "iOS \(label): exposedCount mismatch")
             XCTAssertEqual(report.exposedVulnerabilities.count, entry.expectedExposed.count, "iOS \(label)")
-            XCTAssertEqual(report.patchedVulnerabilities.count, 13 - entry.expectedExposed.count, "iOS \(label)")
+            XCTAssertEqual(report.patchedVulnerabilities.count, 19 - entry.expectedExposed.count, "iOS \(label)")
             XCTAssertEqual(Set(report.exposedVulnerabilities.map(\.cveId)), entry.expectedExposed, "iOS \(label)")
-            XCTAssertEqual(Set(report.patchedVulnerabilities.map(\.cveId)), all13.subtracting(entry.expectedExposed), "iOS \(label)")
+            XCTAssertEqual(Set(report.patchedVulnerabilities.map(\.cveId)), all19.subtracting(entry.expectedExposed), "iOS \(label)")
             XCTAssertEqual(report.overallRiskTier, entry.expectedTier, "iOS \(label)")
 
             if entry.expectedExposed.isEmpty {
@@ -389,12 +418,16 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         // Verify string parsing across major transitions
         let parsedPairs: [(String, Int)] = [
-            ("17.7", 10),
-            ("iOS 18.7.11 (22H217)", 9),
-            ("26.7.2", 5),
-            ("26.7.3", 1),
-            ("27.2.1-beta1", 1),
-            ("iOS 27.3", 0),
+            ("17.7", 16),
+            ("iOS 18.7.11 (22H217)", 15),
+            ("iOS 18.7.13", 14),
+            ("26.7.2", 11),
+            ("26.7.3", 7),
+            ("26.7.4", 4),
+            ("26.7.5", 3),
+            ("27.2.1-beta1", 11),
+            ("iOS 27.3", 3),
+            ("iOS 27.3.1", 0),
             ("28.0", 0)
         ]
         for (raw, expectedExposed) in parsedPairs {
@@ -418,7 +451,11 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "BLDatabaseManager.sqlite": "BookRestore:BLDatabaseManager.sqlite",
             "downloads.28.sqlitedb": "BookRestore:downloads.28.sqlitedb",
             "com.apple.MobileGestalt.plist": "MobileGestaltTamper:com.apple.MobileGestalt.plist",
-            "systemgroup.com.apple.mobilegestaltcache": "MobileGestaltTamper:mobilegestaltcache"
+            "systemgroup.com.apple.mobilegestaltcache": "MobileGestaltTamper:mobilegestaltcache",
+            "com.apple.backupd": "CVE-2026-145459:com.apple.backupd",
+            "com.apple.mobilebackupd": "CVE-2026-145459:com.apple.mobilebackupd",
+            "com.apple.tccd": "CVE-2026-132413:com.apple.tccd",
+            "com.apple.tccd.system": "CVE-2026-132413:com.apple.tccd.system"
         ]
 
         let rules = SignatureCatalog.standaloneExploitStringRules
@@ -581,10 +618,10 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         // --- Pass 1: English ("en") -> ZERO Han / CJK scalars anywhere ---
         try withLanguage("en") {
-            // 1. FirmwarePostureEngine (all 13 CVEs + mitigations + report)
+            // 1. FirmwarePostureEngine (all 19 CVEs + mitigations + report)
             let fwReport = FirmwarePostureEngine.shared.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0))
             let allVulns = fwReport.exposedVulnerabilities + fwReport.patchedVulnerabilities
-            XCTAssertEqual(allVulns.count, 13)
+            XCTAssertEqual(allVulns.count, 19)
             for vuln in allVulns {
                 XCTAssertFalse(containsAnyCJKOrHanScalars(vuln.name), "EN CVE name has CJK: \(vuln.name)")
                 XCTAssertFalse(containsAnyCJKOrHanScalars(vuln.subsystem), "EN subsystem has CJK: \(vuln.subsystem)")
@@ -607,7 +644,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
                 + Array(SignatureCatalog.standaloneExploitDylibRules.values)
                 + Array(SignatureCatalog.standaloneExploitSymbolRules.values)
                 + Array(SignatureCatalog.standaloneExploitStringRules.values)
-            XCTAssertEqual(newRules.count, 13)
+            XCTAssertEqual(newRules.count, 24)
             for rule in newRules {
                 let ind = rule.toIndicator()
                 XCTAssertFalse(containsAnyCJKOrHanScalars(ind.description), "EN rule description has CJK (\(rule.id)): \(ind.description)")
@@ -741,7 +778,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             // 1. FirmwarePostureEngine
             let fwReport = FirmwarePostureEngine.shared.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0))
             let allVulns = fwReport.exposedVulnerabilities + fwReport.patchedVulnerabilities
-            XCTAssertEqual(allVulns.count, 13)
+            XCTAssertEqual(allVulns.count, 19)
             for vuln in allVulns {
                 XCTAssertTrue(containsHanScalars(vuln.name), "ZH CVE name missing Han: \(vuln.name)")
                 XCTAssertTrue(containsHanScalars(vuln.affectedDescription), "ZH affectedDescription missing Han: \(vuln.affectedDescription)")
@@ -1025,16 +1062,16 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.3.7.ipa)
+    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.4.0.ipa)
 
     func test_round3_empiricalRealIPA_selfArmorZeroLeaksAndKnownToolSelfAudit() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.3.7.ipa")
+        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.4.0.ipa")
         guard FileManager.default.fileExists(atPath: ipaURL.path) else {
-            throw XCTSkip("build/WQGuard_v1.3.7.ipa not present at \(ipaURL.path)")
+            throw XCTSkip("build/WQGuard_v1.4.0.ipa not present at \(ipaURL.path)")
         }
 
         // 1. Direct inspection of Payload/WQGuard.app/WQGuard via NativeZIPArchiveReader + MachOParser
@@ -1044,7 +1081,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         let execEntry = try XCTUnwrap(
             entries.first { $0.path == "Payload/WQGuard.app/WQGuard" },
-            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.3.7.ipa"
+            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.4.0.ipa"
         )
         let execData = try zipReader.extract(entry: execEntry)
         XCTAssertGreaterThan(execData.count, 0)
@@ -1057,7 +1094,15 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "BLDatabaseManager.sqlite",
             "downloads.28.sqlitedb",
             "com.apple.MobileGestalt.plist",
-            "systemgroup.com.apple.mobilegestaltcache"
+            "systemgroup.com.apple.mobilegestaltcache",
+            "MobileBackup.framework",
+            "com.apple.backupd",
+            "com.apple.mobilebackupd",
+            "PrivateFrameworks/TCC.framework",
+            "com.apple.tccd",
+            "TCCAccessSetForBundleId",
+            "fts3_tokenizer",
+            "SystemPreferencesDomain"
         ]
         for needle in all8ArmoredNeedles {
             XCTAssertNil(
@@ -1107,7 +1152,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
 
         XCTAssertEqual(finding.bundleId, "com.wqguard.app")
-        XCTAssertEqual(finding.version, "1.3.7")
+        XCTAssertEqual(finding.version, "1.4.0")
         XCTAssertEqual(finding.riskTier, .knownTool)
         XCTAssertTrue(finding.isWhitelisted)
         XCTAssertEqual(finding.whitelistedToolName, "WQGuard")
@@ -1117,13 +1162,15 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "CVE-2026-65339",
             "BookRestore",
             "MobileGestaltTamper",
-            "CVE-2026-84493"
+            "CVE-2026-84493",
+            "CVE-2026-145459",
+            "CVE-2026-132413"
         ]
         for indicator in finding.indicators {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     indicator.signature.hasPrefix(prefix),
-                    "Real WQGuard_v1.3.7.ipa self-triggered indicator \(indicator.signature)"
+                    "Real WQGuard_v1.4.0.ipa self-triggered indicator \(indicator.signature)"
                 )
             }
         }
@@ -1131,7 +1178,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     sym.hasPrefix(prefix),
-                    "Real WQGuard_v1.3.7.ipa matchedSymbols unexpectedly contains \(sym)"
+                    "Real WQGuard_v1.4.0.ipa matchedSymbols unexpectedly contains \(sym)"
                 )
             }
         }

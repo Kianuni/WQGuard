@@ -457,7 +457,11 @@ extension AdversarialV130Round5EvasionTests {
         "BLDatabaseManager.sqlite",
         "downloads.28.sqlitedb",
         "com.apple.MobileGestalt.plist",
-        "systemgroup.com.apple.mobilegestaltcache"
+        "systemgroup.com.apple.mobilegestaltcache",
+        "com.apple.backupd",
+        "com.apple.mobilebackupd",
+        "com.apple.tccd",
+        "com.apple.tccd.system"
     ]
 
     private static func decodeAllTokens() -> [String] {
@@ -470,7 +474,11 @@ extension AdversarialV130Round5EvasionTests {
             IOCTokenArmor.tBookSQLite,
             IOCTokenArmor.tDownloadsSQLite,
             IOCTokenArmor.tGestaltPlist,
-            IOCTokenArmor.tGestaltGroup
+            IOCTokenArmor.tGestaltGroup,
+            IOCTokenArmor.tBackupDaemon,
+            IOCTokenArmor.tMobileBackupDaemon,
+            IOCTokenArmor.tTCCDaemon,
+            IOCTokenArmor.tTCCDaemonSys
         ]
     }
 

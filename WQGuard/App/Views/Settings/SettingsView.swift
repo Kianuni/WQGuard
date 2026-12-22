@@ -94,13 +94,13 @@ public struct SettingsView: View {
                 HStack {
                     Text(WQStrings.settingsEngineVersion)
                     Spacer()
-                    Text("WQGuardCore v1.3.7").foregroundColor(.gray)
+                    Text("WQGuardCore v1.4.0").foregroundColor(.gray)
                 }
                 HStack {
                     Text(WQStrings.settingsAppBuild)
                     Spacer()
-                    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7"
-                    let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "28"
+                    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+                    let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "29"
                     Text("\(ver) (Build \(bld))").foregroundColor(.gray)
                 }
                 HStack {

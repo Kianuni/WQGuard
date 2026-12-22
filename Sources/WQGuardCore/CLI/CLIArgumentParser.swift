@@ -78,8 +78,8 @@ public struct CLIArgumentParser: Sendable {
             } else if arg == "-r" || arg == "--firmware-radar" {
                 config.firmwareRadar = true
                 idx += 1
-                // Optional argument: check if next token exists and is not a flag
-                if idx < args.count && !args[idx].hasPrefix("-") {
+                // Optional argument: check if next token exists and is neither a flag nor the `scan` subcommand
+                if idx < args.count && !args[idx].hasPrefix("-") && args[idx] != "scan" {
                     config.firmwareVersion = args[idx]
                     idx += 1
                 }
@@ -92,6 +92,20 @@ public struct CLIArgumentParser: Sendable {
                 config.firmwareRadar = true
                 let val = String(arg.dropFirst("-r=".count))
                 config.firmwareVersion = val.isEmpty ? nil : val
+                idx += 1
+            } else if arg == "--os-version" {
+                idx += 1
+                guard idx < args.count, !args[idx].hasPrefix("-") else {
+                    throw CLIError.missingArgument(option: "--os-version", expected: "<version>")
+                }
+                config.firmwareVersion = args[idx]
+                idx += 1
+            } else if arg.hasPrefix("--os-version=") {
+                let val = String(arg.dropFirst("--os-version=".count))
+                guard !val.isEmpty else {
+                    throw CLIError.missingArgument(option: "--os-version", expected: "<version>")
+                }
+                config.firmwareVersion = val
                 idx += 1
             } else if arg == "--export-surge" {
                 idx += 1
@@ -235,8 +249,8 @@ public enum CLIManual: Sendable {
                 Inspect AppGroup container directory using ContainerScanner.
 
           \(styler.cyan("-r, --firmware-radar [os_version]"))
-                Evaluate OS version against 13 2026 CVEs (e.g., Photos bypass,
-                Brotli OOB RCE, worse_query 0day) using FirmwarePostureEngine.
+                Evaluate OS version against \(FirmwareCVEID.allCases.count) 2026 CVEs (e.g., MobileBackup SQLite 0day,
+                Brotli OOB RCE, TCC escape, worse_query 0day) using FirmwarePostureEngine.
                 If os_version is omitted, current device OS version is used.
 
           \(styler.cyan("--export-surge <path>"))

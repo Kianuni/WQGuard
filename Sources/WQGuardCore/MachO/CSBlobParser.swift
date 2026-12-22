@@ -248,7 +248,14 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
         return nil
     }
 
-    private static func isInactiveEntitlementPlaceholder(key: String, value: Any) -> Bool {
+    private static func isInactiveEntitlementPlaceholder(key: String, value: Any, depth: Int = 0) -> Bool {
+        guard depth < 32 else { return false }
+        if value is NSNull {
+            return true
+        }
+        if let d = value as? Data {
+            return d.isEmpty
+        }
         if let b = scalarBoolValue(value) {
             return key == "com.apple.private.security.container-required" ? b : !b
         }
@@ -261,16 +268,56 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
             if strings.count == arr.count {
                 return strings.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             }
-            return false
+            return arr.allSatisfy { isInactiveEntitlementPlaceholder(key: key, value: $0, depth: depth + 1) }
+        }
+        if let dict = value as? [String: Any] {
+            if dict.isEmpty { return true }
+            return dict.allSatisfy { isInactiveEntitlementPlaceholder(key: $0.key, value: $0.value, depth: depth + 1) }
         }
         return false
     }
 
+    private static let strictBooleanOnlyEscapeKeys: Set<String> = [
+        "com.apple.private.security.no-container",
+        "com.apple.private.security.no-sandbox",
+        "com.apple.private.security.container-required",
+        "platform-application",
+        "get-task-allow"
+    ]
+
+    private static func isStringOrStringListEntitlementKey(_ key: String) -> Bool {
+        key == CSBlobConstants.appGroupsKey
+            || key == "keychain-access-groups"
+            || key == "application-identifier"
+            || key == "com.apple.developer.team-identifier"
+            || key.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
+    }
+
+    private static func extractTrimmedNonEmptyStrings(from value: Any) -> [String] {
+        if let s = value as? String {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? [] : [t]
+        }
+        if let arr = value as? [Any] {
+            return arr.compactMap { $0 as? String }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return []
+    }
+
     /// Merges two entitlement dictionaries without letting benign/empty/cross-type placeholders shadow active privileges.
     /// - String arrays (including `com.apple.security.application-groups`, `keychain-access-groups`, `com.apple.private.tcc.allow`) are deduplicated unions.
-    /// - Boolean and numeric-boolean scalars (`Bool`, `Int64`, `NSNumber`) merge conservatively so an active privilege (`true`, or `false` for `com.apple.private.security.container-required`) is never shadowed by a benign value (`false`, `Int64(0)`, `[]`, `""`) in another slot/slice.
-    /// - Non-boolean scalars prefer active `incoming` values (e.g. Slot 7 DER `CoreEntitlements`, which XNU/AMFI prioritizes over Slot 5 XML).
-    public static func mergeEntitlementDictionaries(_ base: [String: Any], _ incoming: [String: Any]) -> [String: Any] {
+    /// - Boolean and numeric-boolean scalars (`Bool`, `Int64`, `NSNumber`) merge conservatively so an active privilege (`true`, or `false` for `com.apple.private.security.container-required`) is never shadowed by a benign value (`false`, `Int64(0)`, `[]`, `""`, `<data/>`) in another slot/slice.
+    /// - Non-boolean scalars prefer active `incoming` values (e.g. Slot 7 DER `CoreEntitlements`, which XNU/AMFI prioritizes over Slot 5 XML) without clobbering active `base` values with opaque `Data`/`Date`/`NSNull` decoys.
+    public static func mergeEntitlementDictionaries(
+        _ base: [String: Any],
+        _ incoming: [String: Any],
+        depth: Int = 0
+    ) -> [String: Any] {
+        guard depth < 32 else {
+            return incoming.isEmpty ? base : incoming
+        }
         var result = base
         for (key, newVal) in incoming {
             if key == CSBlobConstants.appGroupsKey {
@@ -300,11 +347,23 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
                         } else {
                             result[key] = oldBool || newBool
                         }
-                    } else if isInactiveEntitlementPlaceholder(key: key, value: oldVal) {
+                    } else if isInactiveEntitlementPlaceholder(key: key, value: oldVal) || strictBooleanOnlyEscapeKeys.contains(key) {
                         result[key] = newBool
+                    } else if key == "com.apple.private.security.container-required" && !newBool {
+                        result[key] = false
+                    } else if newBool {
+                        if oldVal is String {
+                            if !isStringOrStringListEntitlementKey(key) {
+                                result[key] = true
+                            }
+                        } else if (oldVal is [Any]) || (oldVal is [String: Any]) {
+                            if extractTrimmedNonEmptyStrings(from: oldVal).isEmpty {
+                                result[key] = true
+                            }
+                        } else {
+                            result[key] = true
+                        }
                     }
-                    // Otherwise oldVal is an active non-boolean collection/string (e.g. ["kTCCServiceMicrophone"]),
-                    // keep it if newBool is false; if newBool is true and oldVal is active collection, keep collection.
                 } else {
                     result[key] = newBool
                 }
@@ -312,17 +371,26 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
             }
 
             if let newArr = newVal as? [Any] {
-                let newStrings = newArr.compactMap { $0 as? String }
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
+                if strictBooleanOnlyEscapeKeys.contains(key),
+                   let oldVal = result[key],
+                   let oldBool = scalarBoolValue(oldVal),
+                   !isInactiveEntitlementPlaceholder(key: key, value: oldBool) {
+                    continue
+                }
+                let newStrings = extractTrimmedNonEmptyStrings(from: newArr)
                 if let oldArr = result[key] as? [Any] {
-                    var unionStrings = oldArr.compactMap { $0 as? String }
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
+                    var unionStrings = extractTrimmedNonEmptyStrings(from: oldArr)
                     for s in newStrings where !unionStrings.contains(s) {
                         unionStrings.append(s)
                     }
-                    result[key] = unionStrings
+                    if !unionStrings.isEmpty {
+                        result[key] = unionStrings
+                    } else {
+                        let preservedNonStringItems = (oldArr + newArr).filter {
+                            !isInactiveEntitlementPlaceholder(key: key, value: $0)
+                        }
+                        result[key] = preservedNonStringItems
+                    }
                 } else if let oldStr = result[key] as? String {
                     let trimmedOld = oldStr.trimmingCharacters(in: .whitespacesAndNewlines)
                     var unionStrings = trimmedOld.isEmpty ? [] : [trimmedOld]
@@ -330,6 +398,8 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
                         unionStrings.append(s)
                     }
                     result[key] = unionStrings.isEmpty ? newArr : unionStrings
+                } else if let oldVal = result[key], !isInactiveEntitlementPlaceholder(key: key, value: oldVal), newStrings.isEmpty {
+                    continue
                 } else {
                     result[key] = newStrings.isEmpty ? newArr : newStrings
                 }
@@ -337,24 +407,47 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
             }
 
             if let newStr = newVal as? String {
+                if strictBooleanOnlyEscapeKeys.contains(key),
+                   let oldVal = result[key],
+                   let oldBool = scalarBoolValue(oldVal),
+                   !isInactiveEntitlementPlaceholder(key: key, value: oldBool) {
+                    continue
+                }
                 let trimmedNew = newStr.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let oldArr = result[key] as? [Any] {
                     if !trimmedNew.isEmpty {
-                        var unionStrings = oldArr.compactMap { $0 as? String }
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
+                        var unionStrings = extractTrimmedNonEmptyStrings(from: oldArr)
                         if !unionStrings.contains(trimmedNew) {
                             unionStrings.append(trimmedNew)
                         }
                         result[key] = unionStrings
                     }
-                } else if !trimmedNew.isEmpty || result[key] == nil {
+                } else if let oldStr = result[key] as? String,
+                          (key == "keychain-access-groups" || key.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)) {
+                    let trimmedOld = oldStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedOld.isEmpty && !trimmedNew.isEmpty && trimmedOld != trimmedNew {
+                        result[key] = [trimmedOld, trimmedNew]
+                    } else if !trimmedNew.isEmpty {
+                        result[key] = newStr
+                    }
+                } else if !trimmedNew.isEmpty || result[key] == nil || isInactiveEntitlementPlaceholder(key: key, value: result[key]!) {
                     result[key] = newStr
                 }
                 continue
             }
 
-            result[key] = newVal
+            if let newDict = newVal as? [String: Any] {
+                if let oldDict = result[key] as? [String: Any] {
+                    result[key] = mergeEntitlementDictionaries(oldDict, newDict, depth: depth + 1)
+                } else if result[key] == nil || isInactiveEntitlementPlaceholder(key: key, value: result[key]!) {
+                    result[key] = newDict
+                }
+                continue
+            }
+
+            if result[key] == nil || isInactiveEntitlementPlaceholder(key: key, value: result[key]!) {
+                result[key] = newVal
+            }
         }
         return result
     }

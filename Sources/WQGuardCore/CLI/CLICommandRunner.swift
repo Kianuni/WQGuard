@@ -279,20 +279,19 @@ public enum CLICommandRunner: Sendable {
             }
         }
 
-        // 5. Firmware Radar Evaluation
+        // 5. Firmware Version Validation & Radar Evaluation
+        var explicitParsedOSVersion: SystemOSVersion? = nil
+        if let vStr = config.firmwareVersion {
+            guard let parsed = SystemOSVersion(string: vStr) else {
+                let msg = "\(CLIError.invalidOSVersion(vStr).localizedDescription)\n"
+                stderr.write(Data(msg.utf8))
+                return 2
+            }
+            explicitParsedOSVersion = parsed
+        }
         var firmwareReport: FirmwarePostureReport? = nil
         if config.firmwareRadar {
-            let osVersion: SystemOSVersion
-            if let vStr = config.firmwareVersion {
-                guard let parsed = SystemOSVersion(string: vStr) else {
-                    let msg = "\(CLIError.invalidOSVersion(vStr).localizedDescription)\n"
-                    stderr.write(Data(msg.utf8))
-                    return 2
-                }
-                osVersion = parsed
-            } else {
-                osVersion = SystemOSVersion.currentDevice
-            }
+            let osVersion = explicitParsedOSVersion ?? SystemOSVersion.currentDevice
             firmwareReport = FirmwarePostureEngine.shared.evaluate(osVersion: osVersion)
         }
 
@@ -375,20 +374,7 @@ public enum CLICommandRunner: Sendable {
             }
 
             let ext = url.pathExtension.lowercased()
-            var probeStat = stat()
-            let hasBundlePlist: Bool = isDirectoryTarget && (
-                lstat(url.appendingPathComponent("Info.plist").path, &probeStat) == 0 ||
-                lstat(url.appendingPathComponent("Contents/Info.plist").path, &probeStat) == 0 ||
-                lstat(url.appendingPathComponent("Resources/Info.plist").path, &probeStat) == 0 ||
-                lstat(url.appendingPathComponent("Versions/Current/Resources/Info.plist").path, &probeStat) == 0 ||
-                lstat(url.appendingPathComponent("Versions/A/Resources/Info.plist").path, &probeStat) == 0
-            )
-            let isBundleDirectoryTarget = isDirectoryTarget && (
-                ext == "app" || ext == "appex" || ext == "xpc" || ext == "framework" || ext == "xcframework" || ext == "bundle" ||
-                (hasBundlePlist &&
-                 lstat(url.appendingPathComponent(MCMReader.metadataFilename).path, &probeStat) != 0 &&
-                 lstat(url.appendingPathComponent("Library").path, &probeStat) != 0)
-            )
+            let isBundleDirectoryTarget = isDirectoryTarget && SecurityPipeline.isRealBundleDirectoryNoFollow(url)
 
             if isRegularTarget && (ext == "ipa" || ext == "tipa") {
                 do {
@@ -438,6 +424,14 @@ public enum CLICommandRunner: Sendable {
                         stderr.write(Data(msg.utf8))
                         return 2
                     }
+                } else if let fileSize, ExpandedThreatCatalog.isSQLiteOrJournalHeader(prefix, fileSize: fileSize) {
+                    do {
+                        findings.append(try cliPipeline.scanSQLiteFile(at: url))
+                    } catch {
+                        let msg = "wqguard-cli error: failed to scan SQLite file '\(containerPath)': \(error.localizedDescription)\n"
+                        stderr.write(Data(msg.utf8))
+                        return 2
+                    }
                 } else {
                     let msg = "wqguard-cli error: target '\(containerPath)' is not a container directory, app bundle, IPA archive, or Mach-O binary (mode=\(targetStat.st_mode))\n"
                     stderr.write(Data(msg.utf8))
@@ -477,27 +471,29 @@ public enum CLICommandRunner: Sendable {
                     ? Self.discoverNestedPackageTargetsNoFollow(in: url)
                     : []
 
+                var handledNestedTarget = false
                 if !nestedPackageTargets.isEmpty {
                     for pkgURL in nestedPackageTargets {
-                        let pkgExt = pkgURL.pathExtension.lowercased()
                         do {
-                            if pkgExt == "ipa" || pkgExt == "tipa" {
-                                let rawFinding = try cliPipeline.scanIPA(at: pkgURL)
-                                findings.append(Self.applyCLIWhitelistIfNeeded(
-                                    to: rawFinding,
-                                    using: cliWhitelistEngine,
-                                    hasCustomCLIWhitelist: hasCustomCLIWhitelist
-                                ))
-                            } else {
-                                findings.append(try cliPipeline.scanBundle(at: pkgURL))
-                            }
+                            let rawFinding = try cliPipeline.scanAnyTarget(at: pkgURL)
+                            findings.append(Self.applyCLIWhitelistIfNeeded(
+                                to: rawFinding,
+                                using: cliWhitelistEngine,
+                                hasCustomCLIWhitelist: hasCustomCLIWhitelist
+                            ))
+                            handledNestedTarget = true
                         } catch {
-                            let msg = "wqguard-cli error: failed to scan '\(pkgURL.path)': \(error.localizedDescription)\n"
-                            stderr.write(Data(msg.utf8))
-                            return 2
+                            let pkgExt = pkgURL.pathExtension.lowercased()
+                            if pkgExt != "ipa" && pkgExt != "tipa" {
+                                if case IPAPackageScannerError.missingPayload = error { continue }
+                                if case IPAPackageScannerError.missingAppBundle = error { continue }
+                            }
+                            findings.append(SecurityPipeline.makeMalformedPackageFinding(for: pkgURL, error: error))
+                            handledNestedTarget = true
                         }
                     }
-                } else {
+                }
+                if !handledNestedTarget {
                     var containerResults: [ContainerScanResult] = []
                     do {
                         if isSingleContainer {
@@ -506,6 +502,12 @@ public enum CLICommandRunner: Sendable {
                             let results = try ContainerScanner.shared.scanAppGroupContainers(at: url)
                             if !results.isEmpty {
                                 containerResults = results
+                                // Also audit any root-level regular SQLite/WAL/Journal files placed directly inside the parent directory
+                                for rootSQLiteURL in Self.discoverRootSQLiteFilesNoFollow(in: url) {
+                                    if let sqFinding = try? cliPipeline.scanSQLiteFile(at: rootSQLiteURL) {
+                                        findings.append(sqFinding)
+                                    }
+                                }
                             } else {
                                 containerResults = [try ContainerScanner.shared.scanContainer(at: url)]
                             }
@@ -532,7 +534,7 @@ public enum CLICommandRunner: Sendable {
                             isWhitelisted: false,
                             indicators: res.indicators,
                             evidence: AuditEvidence(
-                                matchedSymbols: [],
+                                matchedSymbols: Array(Set(res.indicators.map(\.signature))).sorted(),
                                 linkedDylibs: [],
                                 hasAppGroups: !appGroups.isEmpty,
                                 appGroups: appGroups,
@@ -594,8 +596,11 @@ public enum CLICommandRunner: Sendable {
             let session = ScanSession(
                 targetPath: config.ipaPath ?? config.containerPath ?? (config.scanSystem ? "System" : nil),
                 findings: findings,
-                systemVersion: firmwareReport?.osVersion.displayString ?? FirmwarePostureEngine.shared.evaluate().osVersion.displayString,
-                scanDuration: Date().timeIntervalSince(startTime)
+                systemVersion: firmwareReport?.osVersion.displayString
+                    ?? explicitParsedOSVersion?.displayString
+                    ?? FirmwarePostureEngine.shared.evaluate().osVersion.displayString,
+                scanDuration: Date().timeIntervalSince(startTime),
+                firmwarePosture: firmwareReport
             )
 
             do {
@@ -619,6 +624,7 @@ public enum CLICommandRunner: Sendable {
                 do {
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    encoder.dateEncodingStrategy = .iso8601
                     let data = try encoder.encode(fr)
                     outputString = String(decoding: data, as: UTF8.self)
                 } catch {
@@ -667,11 +673,51 @@ public enum CLICommandRunner: Sendable {
         return hasHighRisk ? 1 : 0
     }
 
-    private static func discoverNestedPackageTargetsNoFollow(in rootURL: URL, maxDepth: Int = 4, maxEntries: Int = 4096) -> [URL] {
+    private static func discoverRootSQLiteFilesNoFollow(in dirURL: URL) -> [URL] {
+        guard let dp = opendir(dirURL.path) else { return [] }
+        defer { closedir(dp) }
+        var names: [String] = []
+        while let ent = readdir(dp) {
+            let name = withUnsafeBytes(of: ent.pointee.d_name) { raw -> String in
+                String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
+            }
+            if name != "." && name != ".." && name != ".DS_Store" {
+                names.append(name)
+            }
+        }
+        names.sort()
+        var urls: [URL] = []
+        var discoveredPaths: Set<String> = []
+        for name in names {
+            let childURL = dirURL.appendingPathComponent(name)
+            guard let (pfx, fsz) = IPAPackageScanner.readPrefixBytesAndSize(of: childURL, maxBytes: 16),
+                  ExpandedThreatCatalog.isSQLiteOrJournalHeader(pfx, fileSize: fsz) else {
+                continue
+            }
+            urls.append(childURL)
+            discoveredPaths.insert(childURL.path)
+        }
+        return urls.filter { u in
+            if let base = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(u.path),
+               discoveredPaths.contains(base) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private static func discoverNestedPackageTargetsNoFollow(in rootURL: URL, maxDepth: Int = 8, maxEntries: Int = 16_384) -> [URL] {
         let bundleExts: Set<String> = ["app", "appex", "xpc", "framework", "xcframework", "bundle"]
         let archiveExts: Set<String> = ["ipa", "tipa"]
         var discovered: [URL] = []
+        var discoveredPaths: Set<String> = []
         var visitedEntries = 0
+
+        func appendTarget(_ url: URL) {
+            if discoveredPaths.insert(url.path).inserted {
+                discovered.append(url)
+            }
+        }
 
         func walk(dirURL: URL, depth: Int) {
             guard depth <= maxDepth, visitedEntries < maxEntries, let dp = opendir(dirURL.path) else { return }
@@ -703,13 +749,26 @@ public enum CLICommandRunner: Sendable {
                     continue
                 }
                 let ext = childURL.pathExtension.lowercased()
-                if mode == S_IFREG && archiveExts.contains(ext) {
-                    discovered.append(childURL)
+                if mode == S_IFREG {
+                    if archiveExts.contains(ext) {
+                        appendTarget(childURL)
+                    } else {
+                        let (pfx, fsz) = IPAPackageScanner.readMachOHeaderPrefix(of: childURL)
+                        let isZip = pfx.count >= 4 && (
+                            (pfx[0] == 0x50 && pfx[1] == 0x4B && pfx[2] == 0x03 && pfx[3] == 0x04) ||
+                            (pfx[0] == 0x50 && pfx[1] == 0x4B && pfx[2] == 0x05 && pfx[3] == 0x06)
+                        )
+                        if isZip || IPAPackageScanner.isMachOOrFatMagic(pfx, fileSize: fsz) {
+                            appendTarget(childURL)
+                        } else if let fsz, ExpandedThreatCatalog.isSQLiteOrJournalHeader(pfx, fileSize: fsz) {
+                            appendTarget(childURL)
+                        }
+                    }
                 } else if mode == S_IFLNK && (archiveExts.contains(ext) || bundleExts.contains(ext)) {
-                    discovered.append(childURL)
+                    appendTarget(childURL)
                 } else if mode == S_IFDIR {
-                    if bundleExts.contains(ext) {
-                        discovered.append(childURL)
+                    if bundleExts.contains(ext) || SecurityPipeline.isRealBundleDirectoryNoFollow(childURL) {
+                        appendTarget(childURL)
                     } else {
                         walk(dirURL: childURL, depth: depth + 1)
                     }
@@ -718,7 +777,14 @@ public enum CLICommandRunner: Sendable {
         }
 
         walk(dirURL: rootURL, depth: 0)
-        return discovered
+        // Skip sidecar `-wal` / `-journal` files when their parent main DB is already queued (scanSQLiteFile audits both together)
+        return discovered.filter { u in
+            if let base = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(u.path),
+               discoveredPaths.contains(base) {
+                return false
+            }
+            return true
+        }
     }
 
     private static func findAndParseCSStore() -> CSStoreSnapshot? {
@@ -805,11 +871,15 @@ public enum CLICommandRunner: Sendable {
     private static func formatFirmwareReportText(report: FirmwarePostureReport, styler: TerminalStyler) -> String {
         var lines: [String] = []
         let safeDisplayOS = ReportGenerator.shared.plain(report.osVersion.displayString)
+        let localizedPosture = WQLocale.pick(
+            en: report.overallRiskTier.localizedNameEn,
+            zh: report.overallRiskTier.localizedNameZh
+        )
         lines.append("================================================================================")
         lines.append("           WQGuard Firmware CVE Exposure Radar")
         lines.append("================================================================================")
         lines.append("Target OS: \(safeDisplayOS)")
-        lines.append("Overall Posture: \(report.overallRiskTier.rawValue) (\(report.overallRiskTier.localizedNameZh))")
+        lines.append("Overall Posture: \(report.overallRiskTier.rawValue) (\(localizedPosture))")
         lines.append("Evaluated CVEs: \(report.totalEvaluated)")
         lines.append("Exposed Vulnerabilities: \(report.exposedCount)")
         lines.append("Patched Vulnerabilities: \(report.patchedVulnerabilities.count)")
@@ -818,17 +888,17 @@ public enum CLICommandRunner: Sendable {
             lines.append("EXPOSED VULNERABILITIES:")
             for vuln in report.exposedVulnerabilities {
                 let scoreStr = vuln.cvssScore.map { String(format: "%.1f", $0) } ?? "N/A"
-                lines.append("• [\(vuln.cveId.rawValue)] \(vuln.name) (CVSS \(scoreStr) - \(vuln.severity.rawValue))")
-                lines.append("  Subsystem: \(vuln.subsystem)")
-                lines.append("  Details: \(vuln.details)")
+                lines.append("• [\(vuln.cveId.rawValue)] \(ReportGenerator.shared.plain(vuln.name)) (CVSS \(scoreStr) - \(vuln.severity.rawValue))")
+                lines.append("  Subsystem: \(ReportGenerator.shared.plain(vuln.subsystem))")
+                lines.append("  Details: \(ReportGenerator.shared.plain(vuln.details))")
             }
             lines.append("--------------------------------------------------------------------------------")
         }
         if !report.actionableMitigations.isEmpty {
             lines.append("ACTIONABLE MITIGATIONS (Non-Upgrade):")
             for (idx, mit) in report.actionableMitigations.enumerated() {
-                lines.append("\(idx + 1). [\(mit.category.rawValue)] \(mit.title)")
-                lines.append("   Instructions: \(mit.instructions)")
+                lines.append("\(idx + 1). [\(mit.category.rawValue)] \(ReportGenerator.shared.plain(mit.title))")
+                lines.append("   Instructions: \(ReportGenerator.shared.plain(mit.instructions))")
             }
         }
         lines.append("================================================================================")
@@ -837,10 +907,14 @@ public enum CLICommandRunner: Sendable {
 
     private static func formatFirmwareReportMarkdown(report: FirmwarePostureReport) -> String {
         var lines: [String] = []
+        let localizedPosture = WQLocale.pick(
+            en: report.overallRiskTier.localizedNameEn,
+            zh: report.overallRiskTier.localizedNameZh
+        )
         lines.append("# WQGuard Firmware CVE Exposure Radar Report")
         lines.append("")
         lines.append("- **Target OS**: \(ReportGenerator.shared.codeSpan(report.osVersion.displayString))")
-        lines.append("- **Overall Posture**: `\(report.overallRiskTier.rawValue)` (\(report.overallRiskTier.localizedNameZh))")
+        lines.append("- **Overall Posture**: `\(report.overallRiskTier.rawValue)` (\(localizedPosture))")
         lines.append("- **Exposed Vulnerabilities**: `\(report.exposedCount)` / `\(report.totalEvaluated)`")
         lines.append("")
         lines.append("## Vulnerability Status")
@@ -850,7 +924,9 @@ public enum CLICommandRunner: Sendable {
         for vuln in FirmwarePostureEngine.allVulnerabilities {
             let isExposed = report.exposedVulnerabilities.contains(where: { $0.id == vuln.id })
             let status = isExposed ? "⚠️ EXPOSED" : "✅ PATCHED"
-            lines.append("| `\(vuln.cveId.rawValue)` | \(vuln.name) | \(vuln.subsystem) | \(vuln.severity.rawValue) | \(status) |")
+            let safeName = ReportGenerator.shared.escapeMarkdownCell(vuln.name)
+            let safeSubsystem = ReportGenerator.shared.escapeMarkdownCell(vuln.subsystem)
+            lines.append("| `\(vuln.cveId.rawValue)` | \(safeName) | \(safeSubsystem) | \(vuln.severity.rawValue) | \(status) |")
         }
         if !report.actionableMitigations.isEmpty {
             lines.append("")

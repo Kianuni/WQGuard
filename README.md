@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/Platform-iOS%2016.0%2B%20(iOS%2026.2%2B%20%2F%2027.x)%20%7C%20macOS-lightgrey.svg)]()
 [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B%20Zero--Dependency-orange.svg)]()
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20External%20Packages-informational.svg)]()
-[![Unit Tests](https://img.shields.io/badge/Tests-1022%20Passing-brightgreen.svg)]()
+[![Unit Tests](https://img.shields.io/badge/Tests-1028%20Passing-brightgreen.svg)]()
 [![Read-Only Invariant](https://img.shields.io/badge/Kernel%20I%2FO-O__RDONLY%20%7C%20O__NOFOLLOW-success.svg)](SECURITY.md)
 
 **[🇨🇳 简体中文](#简体中文) · [🇺🇸 English](#english) · [📥 下载 IPA 与护盾规则](https://github.com/Kianuni/WQGuard/releases/latest) · [🔒 安全不变量规范](SECURITY.md) · [📖 底层技术白皮书](USAGE_GUIDE.md) · [⌨️ Lokey 零联网输入法](https://lokeyink.com/)**
@@ -39,7 +39,7 @@
 
 **WQGuard（容器守卫）** 是一套完全使用原生 Swift（`swift-tools-version: 5.9`）与 Darwin POSIX 系统接口从零手写构建的 **iOS 侧载安全审计与固件漏洞缓解系统**，无任何第三方库或 C 桥接外部依赖。项目由三大生产级交付物组成：
 
-1. **iOS 原生审计终端 (`WQGuard.app`)**：支持**三引擎无越权全机已安装应用盘点**、**多选 `.ipa` / `.tipa` 离线沙盒 Mach-O 静态二进制审计**、**2026 固件 CVE（13 项）暴露评估雷达**、**五大代理软件（Surge / 小火箭 / 圈 X / Loon / Stash）防 Brotli 溢出护盾一键唤起导入**，以及符合 RFC 8259 标准的 JSON / Markdown / 纯文本取证报告导出。
+1. **iOS 原生审计终端 (`WQGuard.app`)**：支持**三引擎无越权全机已安装应用盘点**、**多选 `.ipa` / `.tipa` 离线沙盒 Mach-O 静态二进制审计**、**2026 固件 CVE（19 项）暴露评估雷达**、**五大代理软件（Surge / 小火箭 / 圈 X / Loon / Stash）防 Brotli 溢出护盾一键唤起导入**，以及符合 RFC 8259 标准的 JSON / Markdown / 纯文本取证报告导出。
 2. **macOS 原生命令行工具 (`wqguard-cli`)**：面向安全研究员、备份取证与 CI/CD 自动化流水线的单文件 Darwin 可执行程序，支持严格流纯净度控制（非 TTY 零 ANSI 污染）与分级退出码门禁（`0` 合规 / `1` 检出高危 / `2` 参数或 I/O 异常）。
 3. **独立多端网络层 CVE 护盾规则集 ([`Shields/`](Shields/))**：开箱即用的 HTTP 传输层请求头降级重写与零响应体解压熔断规则，在不升级系统的前提下拦截 `CVE-2026-111497` (`HTTP2Shell`, CVSS 9.2) 远程堆越界写核心 HTTP `br` 压缩流。
 
@@ -158,6 +158,8 @@ flowchart TD
 | `AUDIOMXD_BYPASS` (`CVE-2026-65339`) | `MediaExperience.framework` / `CMSessionSetProperty` / `AudioSessionSetCMProperty` / `audiomxd` / `com.apple.private.mediaexperience*` | `LC_LOAD_DYLIB` / `LC_SYMTAB` / `__cstring` / `CSBlob` (免 App Group) | 🔴 高危 | 利用 `CVE-2026-65339` 绕过系统麦克风 TCC 授权弹窗静默录音（排除常规游戏/模拟器音频框架零误报） |
 | `BOOKRESTORE_GESTALT` (`PoC:BookRestore`) | `BookLibraryPrivate.framework` / `bookassetd` / `itunesstored` / `BLDatabaseManager.sqlite` / `downloads.28.sqlitedb` / `MobileGestalt` 缓存与私有权限 | `LC_LOAD_DYLIB` / `__TEXT` / `CSBlob` (免 App Group) | 🔴 高危 | `BookRestore` / `bl_sbx` 任意系统文件覆写逃逸与 `MobileGestalt` 设备能力配置篡改 |
 | `ACCESSORY_SETUP_BYPASS` (`CVE-2026-84493`) | 非 App Store 应用调用 `AccessorySetupKit` / `ASAccessorySession` 且缺失 `NSBluetoothAlwaysUsageDescription` / 非空 `NSAccessorySetupKitSupports`，或声明私有权限 | `Info.plist` + `Mach-O` + `CSBlob`（含独立 `.appex`） | 🔴 高危 | 利用 `CVE-2026-84493` 绕过蓝牙外设配对 TCC 隐私弹窗授权 |
+| `SQLITE_MOBILEBACKUP_ESCAPE` (`CVE-2026-145459` / `BookRestore:WeaponizedSQLiteSeed`) | SQLite B-Tree/WAL/回滚日志 `fts3_tokenizer` / `load_extension` / `ATTACH` 越界挂载 / 系统文件触发器 / 内嵌 `Manifest.db` 穿越与 `BookRestore` 越界种子，或调用 `MobileBackup.framework` / `MBManager` / `mobilebackupd` | `Mach-O` + 包内/容器/备份库 `SQLite` 页重组 + `CSBlob` (免 App Group) | 🔴 高危 | 利用 `CVE-2026-145459` SQLite 内存破坏或高权限 `backupd` / `bookassetd` 备份库还原实现代码执行与系统配置覆写（真机 Finder/iTunes 备份零误报） |
+| `PRIVATE_TCC_SPI_RACE` (`CVE-2026-132413`) | `PrivateFrameworks/TCC.framework` / `TCCAccessSetForBundleId` / `TCCAccessOverride` / `com.apple.tccd` / `com.apple.private.tcc.*` | `LC_LOAD_DYLIB` / `LC_SYMTAB` / `dlsym` / `__cstring` / `CSBlob` (免 App Group) | 🔴 高危 | 利用 `CVE-2026-132413` `tccd` 竞态漏洞或私有 TCC 写入 SPI 静默自授麦克风、相机、相册与通讯录权限 |
 | `TUPLE_OBFUSCATED_EXPLOIT` | `cryptid==0 ∧ AppGroups ∧ (dlopen/dlsym) ∧ (symlink/createSymbolicLinkAtPath:/token_consume)` | `LC_SYMTAB` + `__objc_methname` | 🔴 高危 | **抗 Strip 与抗 XOR 加密启发式**：即使剥离符号表并加密全部私有 C 字符串依然捕获 |
 | `ESCAPING_SYMLINK` | `S_IFLNK` 指向容器边界外路径（如 `/var/mobile/Containers/Data/...`） | `Library/Caches` | 🔴 高危 | 共享容器内已落盘或残留的跨沙盒逃逸符号链接 |
 | `FAKE_SUPERVISION_MDM` | `CloudConfigurationDetails.plist` (`IsSupervised == true`) | 容器配置目录 | 🔴 高危 | 未授权篡改设备为「受监管模式」实施恶意配置锁机或流量劫持 |
@@ -190,11 +192,11 @@ flowchart TD
 | **Loon** | `.plugin` | [`WQGuard-Brotli-Shield.plugin`](Shields/Loon/WQGuard-Brotli-Shield.plugin) | `https://raw.githubusercontent.com/Kianuni/WQGuard/main/Shields/Loon/WQGuard-Brotli-Shield.plugin` | 导入「配置 → 插件」，开启「MITM」开关与系统根证书信任 |
 | **Stash** | `.stoverride` | [`WQGuard-Brotli-Shield.stoverride`](Shields/Stash/WQGuard-Brotli-Shield.stoverride) | `https://raw.githubusercontent.com/Kianuni/WQGuard/main/Shields/Stash/WQGuard-Brotli-Shield.stoverride` | 导入「覆写 (Overrides)」，开启「MITM」并信任根证书 |
 
-#### 6.2 13 项 2026 iOS 高危固件漏洞评估矩阵
+#### 6.2 19 项 2026 iOS 高危固件漏洞评估矩阵
 
 | 漏洞编号 / 标识 | 受影响子系统 | CVSS / 等级 | 受影响固件范围 | 已修复版本 | 免升级纵深防御方案 |
 |---|---|---|---|---|---|
-| **0day:worse_query** | `containermanagerd` 沙盒逃逸 | 🔴 8.8 高危 | iOS 26.0–26.7.3 及 27.0–27.2.1 | 27.3+ (27.3 beta 2+)；26.x 仍暴露 | 侧载安装前强制通过 WQGuard 审查 `.ipa` / `.tipa` 与全机注册表 |
+| **0day:worse_query** | `containermanagerd` 沙盒逃逸 | 🔴 8.8 高危 | iOS 26.0–26.7.5+ 及 27.0–27.2.1 | 27.3+ (27.3 beta 2+)；26.x 仍暴露 | 侧载安装前强制通过 WQGuard 审查 `.ipa` / `.tipa` 与全机注册表 |
 | **CVE-2026-111497** | `libbrotli` 堆越界写 (`HTTP2Shell`) | 🔴 9.2 高危 | iOS < 27.2.1 / 26 < 26.7.3 | 27.2.1 / 26.7.3 | 启用五大代理防 Brotli 降级护盾拦截 HTTP `br` 流 + 高危场景叠加开启 iOS「锁定模式」禁用 WOFF2 字体 |
 | **CVE-2026-112676** | Photos 相册 TCC 权限绕过 | 🔴 7.5 高危 | iOS < 27.2 / 26 < 26.7.2 | 27.2 / 26.7.2 | 严禁在系统相册留存助记词截图；使用 WQGuard 拦截私有相册调用包 |
 | **CVE-2026-112611** | CoreGraphics PDF 字体堆越界写 | 🔴 8.8 高危 | iOS < 27.2 / 26 < 26.7.2 | 27.2 / 26.7.2 | 关闭微信 / Telegram 媒体文件自动下载，拒绝直接预览陌生 PDF |
@@ -207,14 +209,20 @@ flowchart TD
 | **CVE-2026-113897** | WebKit GPU & WebContent 沙盒逃逸 | 🔴 8.8 高危 | iOS < 27.2 / 26 < 26.7.2 | 27.2 / 26.7.2 | 开启「锁定模式」或禁用不可信站点 JavaScript，隔离钱包与不明 DApp WebView |
 | **CVE-2026-84493** | `AccessorySetupKit` 蓝牙 TCC 绕过 | 🟠 6.5 留意 | iOS 18+ (< 27.2 / 26 < 26.7.2) | 27.2 / 26.7.2 | 关闭非必要应用蓝牙权限；使用 WQGuard 核查 `AccessorySetupKit` 与 `.appex` 声明 |
 | **PoC:BookRestore** | `bookassetd` / `MobileGestalt` 越权覆写 | 🔴 7.8 高危 | iOS 18+ (< 27.0 / 26 < 26.2) | 27.0 / 26.2 | 安装前用 WQGuard 拦截 `BookLibraryPrivate` / `bookassetd` / `BLDatabaseManager.sqlite` / `MobileGestalt` 篡改包 |
+| **CVE-2026-145459** | SQLite 内存破坏与 `MobileBackup` 备份逃逸 | 🔴 8.8 高危 | iOS < 27.3 / 26 < 26.7.4 / 18 < 18.7.13 | 27.3 / 26.7.4 / 18.7.13 | 使用 WQGuard 深度扫描包内/容器/备份目录 SQLite B-Tree 与 WAL 载荷，禁用不可信局域网自动备份 |
+| **CVE-2026-114015** | WebKit 零点击内存破坏在野 0day | 🔴 8.8 高危 | iOS < 27.3.1 / 26 < 26.7.5 / 18 < 18.7.13 | 27.3.1 / 26.7.5 / 18.7.13 | 高风险人群立即开启 iOS「锁定模式」关闭 JIT 与高危 WebKit 攻击面，拒绝打开陌生链接 |
+| **CVE-2026-145443** | 内核 `IOMobileFrameBuffer` 权限提升 | 🔴 8.6 高危 | iOS < 27.3.1 / 26 < 26.7.5 | 27.3.1 / 26.7.5 | 严禁运行未经 WQGuard Mach-O 与 `svc #0x80` 审计的未加密侧载应用 |
+| **CVE-2026-132413** | `tccd` 竞态条件隐私 TCC 绕过 | 🔴 7.8 高危 | iOS < 27.3 / 26 < 26.7.4 | 27.3 / 26.7.4 | 使用 WQGuard 拦截链接或动态解析 `PrivateFrameworks/TCC.framework` 与 `tccd` 的应用 |
+| **CVE-2026-132466** | ImageIO EXR / TIFF 图像解析越界写 | 🔴 8.8 高危 | iOS < 27.3 / 26 < 26.7.4 / 18 < 18.7.13 | 27.3 / 26.7.4 / 18.7.13 | 开启「锁定模式」并关闭即时通讯软件陌生消息图片自动下载与预览 |
+| **CVE-2026-113928** | CFNetwork HTTP/3 `Alt-Svc` 内存破坏 | 🔴 8.2 高危 | iOS < 27.3.1 / 26 < 26.7.5 | 27.3.1 / 26.7.5 | 在代理客户端阻断 `UDP 443` / `HTTP/3 QUIC` 流量，强制回退至受控 HTTP/2 通道 |
 
 ---
 
 ### 7. 🧪 安全回归测试体系与性能基准
 
-WQGuard 包含 **50 个 XCTest 测试套件、共计 1,022 项自动化单元与安全回归测试**（`swift test` 全量执行 100% 通过）：
+WQGuard 包含 **51 个 XCTest 测试套件、共计 1,028 项自动化单元与安全回归测试**（`swift test` 全量执行 100% 通过）：
 
-- **v1.3.7 新型漏洞、指令级检测与实机误报归零回归套件（`V130FeatureUnitTests` / `InstalledAppRegistryAndProbeTests` 等专项回归测试）**：覆盖 ARM64 `svc #0x80` (`0xD4001001`) 元数据抗误报、节头错位相位对齐、`LC_MAIN` / `LC_UNIXTHREAD` 入口点追踪、自定义 RX 段与无节头代码间隙、`LC_DYLD_CHAINED_FIXUPS`（含 zlib 压缩符号池）与 `LC_DYLD_INFO_ONLY` 去符号表动态导入还原、多 `LC_ENCRYPTION_INFO_64` 区间交集与部分 FairPlay `cryptid=1` 逃逸检测、50,000 指令 DoS 性能基线、`CVE-2026-65339`（隔离 `AudioToolbox` / `AVFAudio` / `AURemoteIO` 模拟器零误报）、`BookRestore` / `MobileGestalt` 篡改、独立 `.appex` / `.xpc` 与版本化 `.framework` 审计、PKZIP Data Descriptor 一致性与包内越界符号链接拦截（含真机 `/private/var` 词法路径规范化）、多跳容器符号链接零解引用溯源、西里尔/全角同形异义词钱包仿冒识别、13 项 CVE 全分支边界（iOS 17.7–28.0）与 Beta 预发布版本号解析、Unicode Bidi/Tag 报告防注入净化、iOS 26/27 官方预装可卸载系统应用（含 `com.apple.MobileStore` / iTunes Store 等原生包）与 TestFlight (`TestFlight Beta Distribution`) 零误报核验、团队自域 `<OwnTeamID>.*` 钥匙串通配符区分、`IOCTokenArmor` 实包自检（`WQGuard_v1.3.7.ipa` 自审为 `KNOWN_TOOL`）及 `com.wqguard.app` 反冒用拦截。
+- **v1.4.0 最新漏洞、SQLite B-Tree/WAL 载荷解包、指令级检测与实机误报归零回归套件（`AuditV140Dec2026ThreatCoverageTests` / `V130FeatureUnitTests` / `InstalledAppRegistryAndProbeTests` 等专项回归测试）**：覆盖 `CVE-2026-145459` SQLite B-Tree 叶子/溢出页与 WAL/回滚日志重组（UTF-8 / UTF-16LE / UTF-16BE `fts3_tokenizer`、`load_extension`、`ATTACH` 越界挂载、触发器与 `Manifest.db` 备份劫持、哈希 `<BackupDir>/<2-hex>/<40-hex>` `BookRestore` 越界种子及真机 Finder/iTunes 备份零误报）、`CVE-2026-132413` `TCC.framework` 私有写入 SPI 与 `tccd` 动态解析拦截、ARM64 `svc #0x80` (`0xD4001001`) 元数据抗误报、节头错位相位对齐、`LC_MAIN` / `LC_UNIXTHREAD` 入口点追踪、自定义 RX 段与无节头代码间隙、`LC_DYLD_CHAINED_FIXUPS`（含 zlib 压缩符号池）与 `LC_DYLD_INFO_ONLY` 去符号表动态导入还原、多 `LC_ENCRYPTION_INFO_64` 区间交集与部分 FairPlay `cryptid=1` 逃逸检测、50,000 指令 DoS 性能基线、`CVE-2026-65339`（隔离 `AudioToolbox` / `AVFAudio` / `AURemoteIO` 模拟器零误报）、`BookRestore` / `MobileGestalt` 篡改、独立 `.appex` / `.xpc` 与版本化 `.framework` / 纯资源 `.bundle` 审计、PKZIP Data Descriptor 一致性与包内越界符号链接拦截（含真机 `/private/var` 词法路径规范化）、多跳容器符号链接零解引用溯源、西里尔/全角同形异义词钱包仿冒识别、19 项 CVE 全分支边界（iOS 17.7–28.0）与 Beta 预发布版本号解析、Unicode Bidi/Tag 报告防注入净化、iOS 26/27 官方预装可卸载系统应用（含 `com.apple.MobileStore` / iTunes Store 等原生包）与 TestFlight (`TestFlight Beta Distribution`) 零误报核验、团队自域 `<OwnTeamID>.*` 钥匙串通配符区分、`IOCTokenArmor` 实包自检（`WQGuard_v1.4.0.ipa` 自审为 `KNOWN_TOOL`）及 `com.wqguard.app` 反冒用拦截。
 
 - **真实 Apple `codesign` CoreEntitlements DER 与 JavaScriptCore 实机引擎回归 (`SecurityAuditV121RegressionTests`)**：直接调用宿主机 `/usr/bin/clang`、`/usr/bin/codesign --generate-entitlement-der`、`/usr/bin/lipo` 与 `/usr/bin/strip -x` 生成真实 `0x70`/`0xb0` Slot 7 DER 遮蔽样本（含 XML `<false/>` 掩护 DER `true`）、`arm64`+`arm64e` 双切片 `__objc_methname` 剥离样本、独立 `PlugIns/*.appex` 与 `Extensions/*.appex` 越权小组件及 `<64B` 零声明 Deflate 炸弹，并在 macOS 原生 `JavaScriptCore` (`JSContext`) 中实跑 `brotli-guard.js` 校验大小写/重复头走私拦截与各代理端 `HTTP 403` 响应结构。
 - **畸形二进制与整数溢出模糊测试 (`MachOIntegerSafetyTests` / `AdversarialM2`)**：覆盖 `UInt32` `cryptoff + cryptsize` 环绕溢出、伪造 `65,536` 切片数的胖二进制头部炸弹、越界 `LC_SYMTAB` 字符串表偏移、截断的 `CSBlob` 索引槽与畸形 ASN.1 DER 长度字段，确保解析器永不触发 `EXC_BAD_ACCESS` 崩溃。
@@ -250,7 +258,7 @@ WQGuard/
 │   │   └── CLI/                           # 零依赖命令行参数解析器、TTY 进度渲染与执行器
 │   └── wqguard-cli/main.swift             # macOS 命令行工具入口
 ├── WQGuard/                               # iOS SwiftUI 客户端源码 (仪表盘/审计发现/IPA 审查/固件雷达/设置)
-├── Tests/WQGuardCoreTests/                # 50 个套件 / 1,022 项自动化单元、模糊、双语不变量与 2026 新型漏洞回归测试 + 真实 codesign/JavaScriptCore 回归测试
+├── Tests/WQGuardCoreTests/                # 51 个套件 / 1,028 项自动化单元、模糊、双语不变量与 2026 新型漏洞回归测试 + 真实 codesign/JavaScriptCore 回归测试
 └── scripts/ipabuild.sh                    # 免开发者证书自动化构建与 Ad-Hoc DER 签名打包脚本
 ```
 
@@ -259,7 +267,7 @@ WQGuard/
 ### 9. 🚀 快速上手与命令行实战指南
 
 #### 9.1 iOS 手机端安装与扫描
-1. 前往 **[GitHub Releases](https://github.com/Kianuni/WQGuard/releases/latest)** 下载最新 `WQGuard_v1.3.7.ipa`，通过常用侧载安装方式导入手机（注：WQGuard 对所有第三方侧载签名器本身亦严格执行零信任审计，绝不暗开白名单；App 与核心引擎原生自适应简体中文 / English 双语）。
+1. 前往 **[GitHub Releases](https://github.com/Kianuni/WQGuard/releases/latest)** 下载最新 `WQGuard_v1.4.0.ipa`，通过常用侧载安装方式导入手机（注：WQGuard 对所有第三方侧载签名器本身亦严格执行零信任审计，绝不暗开白名单；App 与核心引擎原生自适应简体中文 / English 双语）。
 2. **全机已安装应用审计（点击首页「配置已安装扫描源」，方式 A / B 任选其一）**：
    - **方式 B（新手最简 · Mac 导出快照免 VPN）**：手机连 Mac 点信任，终端执行：
      ```bash
@@ -275,12 +283,12 @@ WQGuard/
 git clone https://github.com/Kianuni/WQGuard.git
 cd WQGuard
 
-# 运行全量 1,022 项安全回归与只读不变量测试（50 个 XCTest 套件）
+# 运行全量 1,028 项安全回归与只读不变量测试（51 个 XCTest 套件）
 swift test
 
 # 编译 Release 版命令行工具并打包免签名 iOS IPA
 swift build -c release --product wqguard-cli
-./scripts/ipabuild.sh --clean -o build/WQGuard_v1.3.7.ipa
+./scripts/ipabuild.sh --clean -o build/WQGuard_v1.4.0.ipa
 ```
 
 ```bash
@@ -290,7 +298,7 @@ $ .build/release/wqguard-cli --ipa ./SuspiciousWallet.ipa --format markdown -o a
 # 2. 评估指定 iOS 版本的 2026 固件 CVE 暴露态势（JSON 纯净流输出供 jq 管道消费）
 $ .build/release/wqguard-cli --firmware-radar 26.2 --format json | jq '.overallRiskTier, .exposedCount'
 "HIGH_RISK"
-12
+18
 
 # 3. 按后缀自动生成并校验任意客户端的防 Brotli 溢出护盾（.sgmodule / .module / .conf / .plugin / .stoverride）
 $ .build/release/wqguard-cli --export-shield ./WQGuard-Brotli-Shield.module
@@ -306,7 +314,7 @@ $ .build/release/wqguard-cli --export-shield ./WQGuard-Brotli-Shield.module
 
 **WQGuard** is a standalone, zero-dependency, **100% strictly read-only** iOS sandbox escape detector, Mach-O static binary analyzer, and multi-client firmware CVE guard built from scratch in **Swift 5.9+** and **Darwin POSIX APIs**. It delivers three production artifacts:
 
-1. **Native iOS Security Center (`WQGuard.app`)**: Features **3-engine exploit-free installed-app auditing**, **multi-select `.ipa` / `.tipa` pre-install Mach-O static binary auditing**, **2026 Firmware CVE Exposure Radar (13 CVEs)**, **one-tap 5-Client Brotli Shield installer/exporter (`Surge`, `Shadowrocket`, `Quantumult X`, `Loon`, `Stash`)**, and RFC 8259 JSON / Markdown / PlainText forensic reporting.
+1. **Native iOS Security Center (`WQGuard.app`)**: Features **3-engine exploit-free installed-app auditing**, **multi-select `.ipa` / `.tipa` pre-install Mach-O static binary auditing**, **2026 Firmware CVE Exposure Radar (19 CVEs)**, **one-tap 5-Client Brotli Shield installer/exporter (`Surge`, `Shadowrocket`, `Quantumult X`, `Loon`, `Stash`)**, and RFC 8259 JSON / Markdown / PlainText forensic reporting.
 2. **macOS Darwin CLI (`wqguard-cli`)**: Zero-dependency command-line scanner for host/backup forensics and CI/CD exit-code gating (`0` clean / `1` high-risk detected / `2` usage or I/O error) with strict non-TTY stream purity.
 3. **Standalone Multi-Client MITM Shield Collection ([`Shields/`](Shields/))**: Ready-to-subscribe HTTP header-downgrade and zero-body-decompression `HTTP 403` circuit breakers mitigating **`CVE-2026-111497` (`HTTP2Shell`, CVSS 9.2)** HTTP `br` streams.
 
@@ -333,7 +341,7 @@ $ .build/release/wqguard-cli --export-shield ./WQGuard-Brotli-Shield.module
    - **Stage 2 (`containermanagerd` Confused Deputy)**: Attackers query their own `App Group` (`Class 7`, `Part 3` `Library/Caches`) while swapping `Library/Caches` with an escaping symlink, tricking `containermanagerd` into issuing a `com.apple.app-sandbox.read-write` kernel token for the victim's container (`0day:worse_query`, patched in iOS 27.3 beta 2+ / 27.3 while iOS 26.x and 27.0–27.2.1 remain exposed).
    - **Cryptographic Impossibility Gate & Standalone Pre-Gate Exploits**: Because `containermanagerd` rejects any caller lacking `com.apple.security.application-groups` with error `-1`, WQGuard fast-paths benign binaries lacking App Groups (and lacking standalone exploit primitives: `fsgetpath`, inline ARM64 `svc #0x80` direct syscalls, `CVE-2026-65339` `audiomxd` bypass, `BookRestore` / `bl_sbx`, and `MobileGestalt` tampering) as `Safe` in $O(1)$ time while independently auditing every `PlugIns/*.appex` and `Extensions/*.appex` extension's own `CSBlob` (including `AccessorySetupKit` bypass checks) and unioning XML + `CoreEntitlements` DER slots.
 2. **Strip/XOR-Resistant Tuples, Direct Syscall Evasion & 2026 Exploit Coverage**:
-   - Even when exploit authors strip `LC_SYMTAB`, invoke inline ARM64 `svc #0x80` (`0xD4001001`) instructions inside custom RX sections, or XOR-encrypt C string literals, WQGuard extracts Objective-C selectors from `__objc_methname` and inspects unencrypted ARM64 code across all slices (`arm64` + `arm64e`), flagging **`INSN_ARM64_SVC_0X80`** and **`cryptid == 0 ∧ AppGroups ∧ (dlopen/dlsym) ∧ (symlink/createSymbolicLinkAtPath:/sandbox_extension_consume)`** alongside **`CVE-2026-65339`** (`audiomxd` silent mic TCC bypass, zero false positives on `AudioToolbox`/`AVFAudio`/`AURemoteIO` emulators), **`BookRestore` / `bl_sbx` & `MobileGestalt` tampering**, **`CVE-2026-84493`** (`AccessorySetupKit` Bluetooth bypass), CamelCase/word-token **impersonation checks** for repackaged crypto wallets (**MetaMask, Trust Wallet, Phantom, OKX, Binance, TokenPocket, imToken, Bitget, Telegram** — zero false positives on `NetGuard`, `PostgREST`, or `ZeroTrust`), injected dylibs (`.app/Dylibs/*`, **ElleKit, CydiaSubstrate, libhooker, Substitute**), private Photos TCC bypasses (`CVE-2026-112676`), and persistent background clipboard snooping. The **13-CVE Firmware Posture Radar** additionally tracks **`CVE-2026-20700`** (`dyld` 0-day) and **`CVE-2026-113897`** (WebKit GPU/WebContent sandbox escape).
+   - Even when exploit authors strip `LC_SYMTAB`, invoke inline ARM64 `svc #0x80` (`0xD4001001`) instructions inside custom RX sections, or XOR-encrypt C string literals, WQGuard extracts Objective-C selectors from `__objc_methname` and inspects unencrypted ARM64 code across all slices (`arm64` + `arm64e`), flagging **`INSN_ARM64_SVC_0X80`** and **`cryptid == 0 ∧ AppGroups ∧ (dlopen/dlsym) ∧ (symlink/createSymbolicLinkAtPath:/sandbox_extension_consume)`** alongside **`CVE-2026-65339`** (`audiomxd` silent mic TCC bypass, zero false positives on `AudioToolbox`/`AVFAudio`/`AURemoteIO` emulators), **`BookRestore` / `bl_sbx` & `MobileGestalt` tampering**, **`CVE-2026-84493`** (`AccessorySetupKit` Bluetooth bypass), CamelCase/word-token **impersonation checks** for repackaged crypto wallets (**MetaMask, Trust Wallet, Phantom, OKX, Binance, TokenPocket, imToken, Bitget, Telegram** — zero false positives on `NetGuard`, `PostgREST`, or `ZeroTrust`), injected dylibs (`.app/Dylibs/*`, **ElleKit, CydiaSubstrate, libhooker, Substitute**), private Photos TCC bypasses (`CVE-2026-112676`), SQLite B-Tree/WAL & `MobileBackup` exploit payloads (`CVE-2026-145459` / weaponized `BookRestore` SQLite seeds), private `TCC.framework` mutation SPI & `tccd` race abuse (`CVE-2026-132413`), and persistent background clipboard snooping. The **19-CVE Firmware Posture Radar** additionally tracks **`CVE-2026-20700`** (`dyld` 0-day), **`CVE-2026-113897`** (WebKit GPU/WebContent sandbox escape), **`CVE-2026-114015`** (WebKit zero-click 0-day), **`CVE-2026-145443`** (`IOMobileFrameBuffer` kernel LPE), **`CVE-2026-132466`** (ImageIO OOB write), and **`CVE-2026-113928`** (CFNetwork HTTP/3 `Alt-Svc` corruption).
 3. **`HTTP2Shell` (`CVE-2026-111497`), the 50MB Jetsam Wall & Explicit Protocol Boundaries**:
    - Enabling body inspection (`requires-body=true`) inside iOS proxy extensions risks hitting Apple's strict **50MB Jetsam memory ceiling** on large streams. WQGuard's shields rewrite outgoing `Accept-Encoding` to `gzip, deflate` and enforce a **zero-body-decompression** (`requires-body=false` / `script-response-header`) top-level `HTTP 403` circuit breaker with **16 built-in negative exclusions** (protecting Apple Intelligence PCC, Siri `guzzoni.apple.com`, iCloud, OpenAI, and banking apps) across 21 high-risk phishing TLDs by default (set `EXTRA_MITM_HOSTS = *` to cover `.com`/`.net` browsing).
    - **Protocol Scope Note**: HTTP header rewriting applies to MITM'd HTTP/1.1 & HTTP/2 `Accept-Encoding` streams; **WebKit CSS `@font-face` `.woff2` web fonts (which embed internal Brotli compression) and unintercepted HTTP/3 QUIC** are not controlled by HTTP `Accept-Encoding`. High-risk users on unpatched firmware should block UDP 443 / QUIC in their proxy client and enable **iOS Lockdown Mode** to disable custom WOFF2 font rendering in WebKit.
@@ -344,7 +352,7 @@ $ .build/release/wqguard-cli --export-shield ./WQGuard-Brotli-Shield.module
 
 - **Strict Zero Trust on Third-Party Sideloading Tools**: Built-in whitelisting matches **only `WQGuard` itself** (`com.wqguard.app` with exact App Group ownership + read-only self-scan signature subset verification). Third-party sideload signers, certificate managers, and loopback debuggers (`Feather`, `SideStore`, `AltStore`, `ESign`, `GBox`, `Scarlet`, `LocalDevVPN`, `StikDebug`, `TrollStore`) are **never auto-whitelisted**, surfacing objectively as `Caution` (`🟠`) or `High Risk` (`🔴`) even when App Groups are omitted.
 - **100% On-Device · Zero Telemetry**: Zero analytics SDKs and zero external network calls. Pairing files, registry snapshots, and queued `.ipa` packages remain strictly inside WQGuard's local sandbox (`Application Support/WQGuardRegistry/`), and `LocalDevVPN` communicates exclusively over fail-closed certificate-pinned local loopback with the device's own `lockdownd`.
-- **Zero-Exploit & Strict Physical Read-Only (`O_RDONLY | O_NOFOLLOW | O_CLOEXEC`)**: Never invokes sandbox exploits, never follows symbolic links (`lstat` + `readlink` non-recursive forensics), maps binaries read-only (`PROT_READ`), releases Seatbelt handles via RAII (`ScopedSandboxToken`), and wipes temporary `.ipa` / `.tipa` unpack directories (`wqguard_ipa_<UUID>/`) via `defer` — continuously verified by **1,022 automated unit & security regression tests across 50 XCTest suites** (including ARM64 `svc #0x80` & 2026 exploit detection suites, `LC_DYLD_CHAINED_FIXUPS` stripped-binary recovery, real Apple `codesign --generate-entitlement-der`, `JavaScriptCore` `brotli-guard.js` execution, deterministic Mach-O/ZIP fuzzers, `IOCTokenArmor` real-IPA self-audit, and full-stack bilingual localization checks). See [SECURITY.md](SECURITY.md) for full details.
+- **Zero-Exploit & Strict Physical Read-Only (`O_RDONLY | O_NOFOLLOW | O_CLOEXEC`)**: Never invokes sandbox exploits, never follows symbolic links (`lstat` + `readlink` non-recursive forensics), maps binaries read-only (`PROT_READ`), releases Seatbelt handles via RAII (`ScopedSandboxToken`), and wipes temporary `.ipa` / `.tipa` unpack directories (`wqguard_ipa_<UUID>/`) via `defer` — continuously verified by **1,028 automated unit & security regression tests across 51 XCTest suites** (including ARM64 `svc #0x80` & 2026 exploit detection suites, `LC_DYLD_CHAINED_FIXUPS` stripped-binary recovery, real Apple `codesign --generate-entitlement-der`, `JavaScriptCore` `brotli-guard.js` execution, deterministic Mach-O/ZIP fuzzers, `IOCTokenArmor` real-IPA self-audit, and full-stack bilingual localization checks). See [SECURITY.md](SECURITY.md) for full details.
 
 ---
 
@@ -362,18 +370,18 @@ $ .build/release/wqguard-cli --export-shield ./WQGuard-Brotli-Shield.module
 
 ### 5. 🚀 Quick Start & CLI Usage
 
-Download **`WQGuard_v1.3.7.ipa`** from **[GitHub Releases](https://github.com/Kianuni/WQGuard/releases/latest)** or build from source on macOS 14+ / Xcode 16+ / Swift 5.9+:
+Download **`WQGuard_v1.4.0.ipa`** from **[GitHub Releases](https://github.com/Kianuni/WQGuard/releases/latest)** or build from source on macOS 14+ / Xcode 16+ / Swift 5.9+:
 
 ```bash
 git clone https://github.com/Kianuni/WQGuard.git
 cd WQGuard
 
-# Run all 1,022 unit & security regression tests across 50 XCTest suites
+# Run all 1,028 unit & security regression tests across 51 XCTest suites
 swift test
 
 # Build release CLI & ad-hoc DER-signed iOS IPA
 swift build -c release --product wqguard-cli
-./scripts/ipabuild.sh --clean -o build/WQGuard_v1.3.7.ipa
+./scripts/ipabuild.sh --clean -o build/WQGuard_v1.4.0.ipa
 
 # Audit an IPA/TIPA, evaluate firmware CVEs, or export any proxy client shield
 .build/release/wqguard-cli --ipa /path/to/app.ipa --format markdown -o report.md

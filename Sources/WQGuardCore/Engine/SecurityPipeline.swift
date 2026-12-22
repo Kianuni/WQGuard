@@ -9,6 +9,7 @@
 
 import Foundation
 import Darwin
+import CryptoKit
 
 /// Errors specific to system-level scanning inside standard iOS Seatbelt sandboxes.
 public enum SecurityPipelineError: Error, LocalizedError, Sendable, Equatable {
@@ -579,8 +580,61 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         return s
     }
 
+    /// Returns `true` when `rawDirURL` is a non-symlink bundle directory (either carrying a standard bundle extension
+    /// or containing a genuine bundle `Info.plist` with `CFBundle*` / `AvailableLibraries` keys and no container or MobileBackup markers).
+    public static func isRealBundleDirectoryNoFollow(_ rawDirURL: URL) -> Bool {
+        let cleanPath = stripTrailingSlashes(rawDirURL.path)
+        var dst = stat()
+        guard lstat(cleanPath, &dst) == 0, (dst.st_mode & S_IFMT) == S_IFDIR else {
+            return false
+        }
+        let dirURL = URL(fileURLWithPath: cleanPath, isDirectory: true)
+        let ext = dirURL.pathExtension.lowercased()
+        if ext == "app" || ext == "appex" || ext == "xpc" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
+            return true
+        }
+        var markerSt = stat()
+        if lstat(dirURL.appendingPathComponent(MCMReader.metadataFilename).path, &markerSt) == 0
+            || lstat(dirURL.appendingPathComponent("Library").path, &markerSt) == 0
+            || lstat(dirURL.appendingPathComponent("Manifest.db").path, &markerSt) == 0
+            || lstat(dirURL.appendingPathComponent("Manifest.plist").path, &markerSt) == 0
+            || lstat(dirURL.appendingPathComponent("Status.plist").path, &markerSt) == 0 {
+            return false
+        }
+        let plistCandidates = [
+            dirURL.appendingPathComponent("Info.plist"),
+            dirURL.appendingPathComponent("Contents/Info.plist"),
+            dirURL.appendingPathComponent("Resources/Info.plist"),
+            dirURL.appendingPathComponent("Versions/Current/Resources/Info.plist"),
+            dirURL.appendingPathComponent("Versions/A/Resources/Info.plist")
+        ]
+        let dirResolvedPrefix = IPAPackageScanner.lexicalStandardizedPrefix(dirURL.resolvingSymlinksInPath().path)
+        for cand in plistCandidates {
+            var pst = stat()
+            guard lstat(cand.path, &pst) == 0 else { continue }
+            let resolved = cand.resolvingSymlinksInPath().standardizedFileURL
+            guard IPAPackageScanner.lexicalStandardizedPath(resolved.path).hasPrefix(dirResolvedPrefix),
+                  let data = try? IPAPackageScanner.readBoundedRegularFileDirectNoFollow(at: resolved, maxBytes: 4 * 1024 * 1024),
+                  let dict = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
+                return false
+            }
+            if dict["Target Identifier"] != nil && dict["Product Version"] != nil {
+                return false
+            }
+            return dict["CFBundleIdentifier"] != nil
+                || dict["CFBundleExecutable"] != nil
+                || dict["CFBundlePackageType"] != nil
+                || dict["AvailableLibraries"] != nil
+        }
+        return false
+    }
+
     /// Scans an application `.app`, `.appex`, `.xpc`, `.framework`, `.xcframework`, or `.bundle` directory.
     public func scanBundle(at rawURL: URL) throws -> ScanFinding {
+        try scanBundle(at: rawURL, injectedAppGroups: [])
+    }
+
+    internal func scanBundle(at rawURL: URL, injectedAppGroups: [String]) throws -> ScanFinding {
         let normalizedPath = Self.stripTrailingSlashes(rawURL.path)
         let url = URL(fileURLWithPath: normalizedPath)
         var topStat = stat()
@@ -624,6 +678,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         var infoDict: [String: Any] = [:]
         var rawInfoPlistData: Data? = nil
         var escapingSymlinks: [String] = []
+        var bundleWalkTruncated = false
         var resolvedExecPair: (logical: URL, read: URL)? = nil
 
         if let infoPlistURL = matchedInfoPlistURL {
@@ -718,14 +773,16 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                     break
                 }
             }
+            var fallbackDiscovered: [(logicalURL: URL, readURL: URL)] = []
             if resolvedExecPair == nil {
-                let discovered = IPAPackageScanner.enumerateCandidateFiles(
+                fallbackDiscovered = IPAPackageScanner.enumerateCandidateFiles(
                     in: url,
                     bundleRootResolvedPrefix: bundleResolvedPrefix,
                     escapingSymlinks: &escapingSymlinks,
-                    bundleRootURL: url
+                    bundleRootURL: url,
+                    didTruncate: &bundleWalkTruncated
                 )
-                for item in discovered {
+                for item in fallbackDiscovered {
                     let isRole = IPAPackageScanner.isExpectedEmbeddedBinaryRole(
                         itemURL: item.logicalURL,
                         bundleRootResolvedPrefix: bundleResolvedPrefix
@@ -738,7 +795,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                 }
             }
             if resolvedExecPair == nil {
-                if !escapingSymlinks.isEmpty {
+                if !escapingSymlinks.isEmpty || bundleWalkTruncated {
                     var symInds: [ThreatIndicator] = []
                     var symMatched: Set<String> = []
                     IPAPackageScanner.appendEscapingSymlinkIndicators(
@@ -746,6 +803,11 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                         allIndicators: &symInds,
                         allMatchedSymbols: &symMatched
                     )
+                    if bundleWalkTruncated {
+                        let truncInd = IPAPackageScanner.makeBundleScanTruncatedIndicator(location: url.lastPathComponent)
+                        symInds.append(truncInd)
+                        symMatched.insert(truncInd.signature)
+                    }
                     let symEvidence = AuditEvidence(
                         matchedSymbols: Array(symMatched).sorted(),
                         linkedDylibs: [],
@@ -777,6 +839,62 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                         whitelistedToolName: nil,
                         indicators: symInds,
                         evidence: symEvidence,
+                        scanTimestamp: Date()
+                    )
+                } else if bundleExt == "bundle",
+                          (infoDict["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    // Standard iOS/SwiftPM/CocoaPods pure-resource `.bundle` directory (e.g. `Settings.bundle`, `*_Privacy.bundle`)
+                    // with no declared `CFBundleExecutable`: inspect all in-bundle files for weaponized SQLite/WAL/Journal seeds without false-flagging missing executable.
+                    var resInds: [ThreatIndicator] = []
+                    var resMatched: Set<String> = []
+                    IPAPackageScanner.scanBundleCandidateSQLitePayloads(
+                        appCandidates: fallbackDiscovered,
+                        bundleURL: url,
+                        locationPrefix: "",
+                        allIndicators: &resInds,
+                        allMatchedSymbols: &resMatched
+                    )
+                    let resBid = ((infoDict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? bundleStem
+                    let resName = ((infoDict["CFBundleDisplayName"] as? String ?? infoDict["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? bundleStem
+                    let resVer = ((infoDict["CFBundleShortVersionString"] as? String ?? infoDict["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "1.0"
+                    let resTier: RiskTier = resInds.contains(where: { $0.severity == .highRisk }) ? .highRisk :
+                        (resInds.contains(where: { $0.severity == .caution }) ? .caution : .safe)
+                    let resGuidance = (resTier == .highRisk)
+                        ? WQLocale.pick(
+                            en: "Resource bundle contains weaponized SQLite or exploit artifacts. Quarantine and remove immediately.",
+                            zh: "资源包 (.bundle) 内包含恶意 SQLite 数据库或漏洞载荷，请立即隔离并移除。"
+                        )
+                        : WQLocale.pick(
+                            en: "Pure-resource bundle verified read-only; no executable binaries or exploit SQLite payloads detected.",
+                            zh: "纯资源包 (.bundle) 只读校验通过，未发现可执行程序或恶意 SQLite 数据库载荷。"
+                        )
+                    return ScanFinding(
+                        bundleId: resBid,
+                        displayName: resName,
+                        version: resVer,
+                        teamId: nil,
+                        executablePath: nil,
+                        bundlePath: url.path,
+                        installChannel: .developerSideloaded,
+                        riskTier: resTier,
+                        isWhitelisted: false,
+                        whitelistedToolName: nil,
+                        indicators: resInds,
+                        evidence: AuditEvidence(
+                            matchedSymbols: Array(resMatched).sorted(),
+                            linkedDylibs: [],
+                            hasAppGroups: !injectedAppGroups.isEmpty,
+                            appGroups: injectedAppGroups,
+                            installChannel: .developerSideloaded,
+                            cryptid: 0,
+                            isFairPlayEncrypted: false,
+                            escapingSymlinks: [],
+                            dynamicLoadingPresent: false,
+                            pathEnumerationPresent: false,
+                            remediationGuidance: resGuidance,
+                            isWhitelistEligible: resTier != .highRisk,
+                            isTeamIdWhitelistVerified: false
+                        ),
                         scanTimestamp: Date()
                     )
                 } else if isFrameworkOrGenericBundle || matchedInfoPlistURL != nil {
@@ -880,6 +998,12 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             mainEntitlementsDict = CSBlobParser.mergeEntitlementDictionaries(mainEntitlementsDict, sliceEnts)
             entitlementsDict = CSBlobParser.mergeEntitlementDictionaries(entitlementsDict, sliceEnts)
         }
+        for injectedGroup in injectedAppGroups {
+            let trimmedGroup = injectedGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedGroup.isEmpty && !mainAppGroups.contains(trimmedGroup) {
+                mainAppGroups.append(trimmedGroup)
+            }
+        }
         let identityResolution = IPAPackageScanner.resolveDistinctEntitlementIdentities(
             fromSlices: mainSlices,
             explicitTeamId: channelResult.teamIdentifier,
@@ -948,7 +1072,8 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             in: url,
             bundleRootResolvedPrefix: bundleResolvedPrefix,
             escapingSymlinks: &appexDiscoveryEscapes,
-            bundleRootURL: url
+            bundleRootURL: url,
+            didTruncate: &bundleWalkTruncated
         )
         for esc in appexDiscoveryEscapes where !escapingSymlinks.contains(esc) {
             escapingSymlinks.append(esc)
@@ -1020,10 +1145,16 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             in: url,
             bundleRootResolvedPrefix: bundleResolvedPrefix,
             escapingSymlinks: &enumerationEscapes,
-            bundleRootURL: url
+            bundleRootURL: url,
+            didTruncate: &bundleWalkTruncated
         )
         for esc in enumerationEscapes where !escapingSymlinks.contains(esc) {
             escapingSymlinks.append(esc)
+        }
+        if bundleWalkTruncated {
+            let truncInd = IPAPackageScanner.makeBundleScanTruncatedIndicator(location: url.lastPathComponent)
+            allIndicators.append(truncInd)
+            allMatchedSymbols.insert(truncInd.signature)
         }
         for candidate in appCandidates {
             let itemURL = candidate.logicalURL
@@ -1220,6 +1351,15 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             if fwFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
             if fwFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
         }
+
+        // Audit all in-bundle regular files for weaponized SQLite 3 / WAL / Journal exploit seeds (CVE-2026-145459 / BookRestore)
+        IPAPackageScanner.scanBundleCandidateSQLitePayloads(
+            appCandidates: appCandidates,
+            bundleURL: url,
+            locationPrefix: "",
+            allIndicators: &allIndicators,
+            allMatchedSymbols: &allMatchedSymbols
+        )
         
         // Escaping Bundle Symlinks & Expanded Local Threat Signatures (propagate all matched threat signatures into allMatchedSymbols so Trojanized bundles can never spoof WhitelistEngine)
         IPAPackageScanner.appendEscapingSymlinkIndicators(
@@ -1403,7 +1543,148 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         )
     }
     
-    /// Scans a local `.ipa` package archive.
+    /// Performs a read-only static security audit on a standalone SQLite 3 database, `-wal`, or `-journal` file
+    /// (such as an iOS backup `Manifest.db`) for CVE-2026-145459 and BookRestore exploit primitives,
+    /// correlating sibling `-wal` and `-journal` files without following symbolic links.
+    public func scanSQLiteFile(at rawURL: URL) throws -> ScanFinding {
+        let cleanPath = Self.stripTrailingSlashes(rawURL.path)
+        let url = URL(fileURLWithPath: cleanPath)
+        var st = stat()
+        guard lstat(cleanPath, &st) == 0 else {
+            throw IPAPackageScannerError.fileNotFound(cleanPath)
+        }
+        let mode = st.st_mode & S_IFMT
+        if mode == S_IFLNK {
+            throw IPAPackageScannerError.zipSlipDetected(cleanPath)
+        }
+        guard mode == S_IFREG else {
+            throw IPAPackageScannerError.invalidArchive("Target '\(cleanPath)' is not a regular SQLite file")
+        }
+
+        var manifestSchemaPresent = false
+        var bookRestoreSchemaPresent: ExpandedThreatCatalog.BookRestoreSchemaKind = .none
+        let baseDep = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(cleanPath)
+        if let baseDepPath = baseDep {
+            let siblingURL = URL(fileURLWithPath: baseDepPath)
+            let siblingRes = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+                at: siblingURL,
+                location: siblingURL.lastPathComponent,
+                forceManifestSchemaPresent: false,
+                isEmbeddedInAppOrContainer: false
+            )
+            manifestSchemaPresent = siblingRes.hasManifestSchema
+            bookRestoreSchemaPresent = siblingRes.bookRestoreSchemaKind
+        }
+
+        let res = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+            at: url,
+            location: url.lastPathComponent,
+            forceManifestSchemaPresent: manifestSchemaPresent,
+            forceBookRestoreSchema: bookRestoreSchemaPresent,
+            isEmbeddedInAppOrContainer: false
+        )
+        guard res.isSQLiteMagic else {
+            throw IPAPackageScannerError.invalidArchive("Target '\(cleanPath)' does not have a valid SQLite 3 / WAL / Journal header")
+        }
+
+        var indicators = res.indicators
+        var seenKeys = Set(indicators.map { "\($0.signature)\u{0}\($0.location)" })
+
+        // When scanning a main database `X` directly, also inspect uncommitted sibling `X-wal` and `X-journal` regular files (failing closed on symlink sidecars)
+        if baseDep == nil {
+            for suffix in ["-wal", "-journal"] {
+                let sidecarPath = cleanPath + suffix
+                var sst = stat()
+                guard lstat(sidecarPath, &sst) == 0 else {
+                    continue
+                }
+                let smode = sst.st_mode & S_IFMT
+                if smode == S_IFLNK {
+                    throw IPAPackageScannerError.zipSlipDetected(URL(fileURLWithPath: sidecarPath).lastPathComponent)
+                }
+                guard smode == S_IFREG, sst.st_size >= 28 else {
+                    continue
+                }
+                let sidecarURL = URL(fileURLWithPath: sidecarPath)
+                let sidecarRes = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+                    at: sidecarURL,
+                    location: sidecarURL.lastPathComponent,
+                    forceManifestSchemaPresent: res.hasManifestSchema,
+                    forceBookRestoreSchema: res.bookRestoreSchemaKind,
+                    isEmbeddedInAppOrContainer: false
+                )
+                if sidecarRes.isSQLiteMagic {
+                    for ind in sidecarRes.indicators {
+                        let key = "\(ind.signature)\u{0}\(ind.location)"
+                        if seenKeys.insert(key).inserted {
+                            indicators.append(ind)
+                        }
+                    }
+                }
+            }
+        }
+
+        let matched = Array(Set(indicators.map(\.signature))).sorted()
+        let finalRisk: RiskTier
+        if indicators.contains(where: { $0.severity == .highRisk }) {
+            finalRisk = .highRisk
+        } else if indicators.contains(where: { $0.severity == .caution }) {
+            finalRisk = .caution
+        } else {
+            finalRisk = .safe
+        }
+
+        let remediation: String
+        switch finalRisk {
+        case .highRisk:
+            remediation = WQLocale.pick(
+                en: "Malicious SQLite exploit payload detected (CVE-2026-145459 / BookRestore). Do NOT restore this backup or load this database on any iOS device.",
+                zh: "检测到恶意 SQLite 数据库利用载荷（CVE-2026-145459 / BookRestore），严禁在任何 iOS 设备上恢复该备份或加载此数据库。"
+            )
+        case .caution:
+            remediation = WQLocale.pick(
+                en: "SQLite database triggered static review advisory; verify provenance before restoring or trusting.",
+                zh: "SQLite 数据库触发静态审查提示，请在恢复或信任前核验其来源。"
+            )
+        case .safe, .knownTool:
+            remediation = WQLocale.pick(
+                en: "No SQLite code-execution, out-of-sandbox ATTACH, or privileged backup domain hijack indicators detected.",
+                zh: "未检测到 SQLite 代码执行、跨沙盒 ATTACH 挂载或特权备份域劫持特征，状态安全。"
+            )
+        }
+
+        let evidence = AuditEvidence(
+            matchedSymbols: matched,
+            linkedDylibs: [],
+            hasAppGroups: false,
+            appGroups: [],
+            installChannel: .developerSideloaded,
+            cryptid: 0,
+            isFairPlayEncrypted: false,
+            escapingSymlinks: [],
+            dynamicLoadingPresent: false,
+            pathEnumerationPresent: false,
+            remediationGuidance: remediation,
+            isWhitelistEligible: false
+        )
+
+        return ScanFinding(
+            bundleId: "sqlite.\(url.lastPathComponent)",
+            displayName: url.lastPathComponent,
+            version: "3",
+            teamId: nil,
+            executablePath: url.path,
+            bundlePath: url.path,
+            installChannel: .developerSideloaded,
+            riskTier: finalRisk,
+            isWhitelisted: false,
+            whitelistedToolName: nil,
+            indicators: indicators,
+            evidence: evidence,
+            scanTimestamp: Date()
+        )
+    }
+
     public func scanIPA(at url: URL) throws -> ScanFinding {
         return try ipaScanner.scan(ipaURL: url)
     }
@@ -1540,14 +1821,84 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         return (mergedResults, registryFindings.count, correlatedCount, addedProbes)
     }
 
-    private func mergeRegistryAndPackageFinding(registry: ScanFinding, package: ScanFinding) -> ScanFinding {
+    private func mergeRegistryAndPackageFinding(registry: ScanFinding, package rawPackage: ScanFinding) -> ScanFinding {
+        var package = rawPackage
+
+        // If `installation_proxy` shows App Groups injected during sideload signing while the pre-signing package lacked App Groups,
+        // re-evaluate the package with `injectedAppGroups: registry.evidence.appGroups` so App-Group-gated Layer 2 exploit rules fire!
+        if !registry.evidence.appGroups.isEmpty && !package.evidence.hasAppGroups {
+            let pkgCleanPath = Self.stripTrailingSlashes(package.bundlePath)
+            let pkgURL = URL(fileURLWithPath: pkgCleanPath)
+            var pst = stat()
+            if !pkgCleanPath.isEmpty && lstat(pkgCleanPath, &pst) == 0 {
+                let pMode = pst.st_mode & S_IFMT
+                if pMode == S_IFREG {
+                    let ext = pkgURL.pathExtension.lowercased()
+                    let (pfx, _) = IPAPackageScanner.readMachOHeaderPrefix(of: pkgURL)
+                    let isZip = pfx.count >= 4 && pfx[0] == 0x50 && pfx[1] == 0x4B && (pfx[2] == 0x03 || pfx[2] == 0x05)
+                    if ext == "ipa" || ext == "tipa" || isZip,
+                       let rescanned = try? ipaScanner.scan(
+                           ipaURL: pkgURL,
+                           customAnchorCertificates: nil,
+                           injectedAppGroups: registry.evidence.appGroups
+                       ) {
+                        package = rescanned
+                    }
+                } else if pMode == S_IFDIR,
+                          Self.isRealBundleDirectoryNoFollow(pkgURL),
+                          let rescanned = try? scanBundle(at: pkgURL, injectedAppGroups: registry.evidence.appGroups) {
+                    package = rescanned
+                }
+            }
+        }
+
         var combinedIndicators = package.indicators
         var seenIndKeys = Set(combinedIndicators.map { "\($0.category)|\($0.signature)" })
 
+        // Fallback in-memory Layer-2 App-Group correlation when `package.bundlePath` is offline/synthetic and could not be re-scanned on disk
+        if !registry.evidence.appGroups.isEmpty && !package.evidence.hasAppGroups {
+            var directContainerHit = false
+            for dylib in package.evidence.linkedDylibs {
+                for (targetPath, rule) in SignatureCatalog.dylibRules where dylib.contains(targetPath) {
+                    directContainerHit = true
+                    let ind = rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib)) + installation_proxy App Groups")
+                    let key = "\(ind.category)|\(ind.signature)"
+                    if seenIndKeys.insert(key).inserted {
+                        combinedIndicators.append(ind)
+                    }
+                }
+            }
+            for sym in package.evidence.matchedSymbols {
+                let cleanSym = sym.hasPrefix("_") ? String(sym.dropFirst()) : sym
+                for (ruleSym, rule) in SignatureCatalog.privateContainerSymbols {
+                    let cleanRule = ruleSym.hasPrefix("_") ? String(ruleSym.dropFirst()) : ruleSym
+                    if sym == ruleSym || cleanSym == cleanRule {
+                        directContainerHit = true
+                        let ind = rule.toIndicator(at: "LC_SYMTAB (\(sym)) + installation_proxy App Groups")
+                        let key = "\(ind.category)|\(ind.signature)"
+                        if seenIndKeys.insert(key).inserted {
+                            combinedIndicators.append(ind)
+                        }
+                    }
+                }
+            }
+            if !directContainerHit && package.evidence.dynamicLoadingPresent && package.evidence.pathEnumerationPresent {
+                let ind = SignatureCatalog.behavioralTupleRule.toIndicator(
+                    at: "Mach-O Dynamic Loading/Traversal + installation_proxy App Groups"
+                )
+                let key = "\(ind.category)|\(ind.signature)"
+                if seenIndKeys.insert(key).inserted {
+                    combinedIndicators.append(ind)
+                }
+            }
+        }
+
         for ind in registry.indicators {
-            // Skip generic registry App Group caution if binary scan already evaluated full Layer 2 Mach-O
+            // Drop generic registry App Group caution ONLY when the package binary scan already evaluated with App Groups active
             if ind.signature == "com.apple.security.application-groups" && ind.severity == .caution {
-                continue
+                if package.evidence.hasAppGroups {
+                    continue
+                }
             }
             let key = "\(ind.category)|\(ind.signature)"
             if seenIndKeys.insert(key).inserted {
@@ -1996,15 +2347,390 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             || path.hasPrefix("/var/mobile/Containers/Bundle/Application/")
     }
 
-    private func scanTargetOrEmitMalformedFinding(at url: URL) -> ScanFinding? {
-        let cleanPath = IPAPackageScanner.stripTrailingSlashes(url.path)
+    /// Universal single-target dispatcher routing `.ipa`/`.tipa`, extensionless PKZIPs, bundle directories,
+    /// App Group containers, standalone Mach-O/FAT binaries, and SQLite 3 / WAL / Journal files with strict `O_NOFOLLOW`.
+    public func scanAnyTarget(at rawURL: URL) throws -> ScanFinding {
+        let cleanPath = Self.stripTrailingSlashes(rawURL.path)
+        let url = URL(fileURLWithPath: cleanPath)
+        var st = stat()
+        guard lstat(cleanPath, &st) == 0 else {
+            throw IPAPackageScannerError.fileNotFound(cleanPath)
+        }
+        let mode = st.st_mode & S_IFMT
+        if mode == S_IFLNK {
+            throw IPAPackageScannerError.zipSlipDetected(url.lastPathComponent)
+        }
         let ext = url.pathExtension.lowercased()
-        do {
-            if ext == "ipa" || ext == "tipa" {
-                return try self.scanIPA(at: url)
-            } else {
+        if mode == S_IFDIR {
+            if Self.isRealBundleDirectoryNoFollow(url) {
                 return try self.scanBundle(at: url)
             }
+            var manifestDBSt = stat()
+            var containerMarkerSt = stat()
+            let manifestDBURL = url.appendingPathComponent("Manifest.db")
+            let lacksContainerMarkers = lstat(url.appendingPathComponent(MCMReader.metadataFilename).path, &containerMarkerSt) != 0
+                && lstat(url.appendingPathComponent("Library").path, &containerMarkerSt) != 0
+            let isMobileBackupDirectory = lacksContainerMarkers
+                && lstat(manifestDBURL.path, &manifestDBSt) == 0
+                && Self.hasVerifiedMobileBackupMarkerPlistNoFollow(in: url)
+            if isMobileBackupDirectory {
+                let manifestFinding = try self.scanSQLiteFile(at: manifestDBURL)
+                return try Self.auditMobileBackupNestedSQLiteObjectsNoFollow(
+                    in: url,
+                    manifestDBURL: manifestDBURL,
+                    pipeline: self,
+                    baseFinding: manifestFinding
+                )
+            }
+            let res = try containerScanner.scanContainer(at: url)
+            let bid = res.metadata?.identifier ?? res.containerURL.lastPathComponent
+            let groups = res.metadata.map { [$0.identifier] } ?? []
+            let risk: RiskTier = res.indicators.contains(where: { $0.severity == .highRisk })
+                ? .highRisk
+                : (res.indicators.contains(where: { $0.severity == .caution }) ? .caution : .safe)
+            return ScanFinding(
+                bundleId: bid,
+                displayName: res.containerURL.lastPathComponent,
+                version: "1.0",
+                teamId: nil,
+                executablePath: nil,
+                bundlePath: res.containerURL.path,
+                installChannel: .developerSideloaded,
+                riskTier: risk,
+                isWhitelisted: false,
+                indicators: res.indicators,
+                evidence: AuditEvidence(
+                    matchedSymbols: Array(Set(res.indicators.map(\.signature))).sorted(),
+                    linkedDylibs: [],
+                    hasAppGroups: !groups.isEmpty,
+                    appGroups: groups,
+                    installChannel: .developerSideloaded,
+                    cryptid: 0,
+                    isFairPlayEncrypted: false,
+                    escapingSymlinks: res.escapingSymlinks,
+                    dynamicLoadingPresent: false,
+                    pathEnumerationPresent: false,
+                    remediationGuidance: res.isClean ? "Container clean." : "Investigate escaping symlinks, staged SQLite payloads, or malformed metadata.",
+                    isWhitelistEligible: false,
+                    isTeamIdWhitelistVerified: false
+                )
+            )
+        }
+        guard mode == S_IFREG else {
+            throw IPAPackageScannerError.invalidArchive("Target '\(cleanPath)' is not a regular file or directory")
+        }
+        if ext == "ipa" || ext == "tipa" {
+            return try self.scanIPA(at: url)
+        }
+        let (prefix, fileSize) = IPAPackageScanner.readMachOHeaderPrefix(of: url)
+        let isZipMagic = prefix.count >= 4 && (
+            (prefix[0] == 0x50 && prefix[1] == 0x4B && prefix[2] == 0x03 && prefix[3] == 0x04) ||
+            (prefix[0] == 0x50 && prefix[1] == 0x4B && prefix[2] == 0x05 && prefix[3] == 0x06)
+        )
+        if isZipMagic {
+            return try self.scanIPA(at: url)
+        }
+        if IPAPackageScanner.isMachOOrFatMagic(prefix, fileSize: fileSize) {
+            return try self.scanBinary(at: url)
+        }
+        if let fileSize, ExpandedThreatCatalog.isSQLiteOrJournalHeader(prefix, fileSize: fileSize) {
+            return try self.scanSQLiteFile(at: url)
+        }
+        return try self.scanBinary(at: url)
+    }
+
+    private static func hasVerifiedMobileBackupMarkerPlistNoFollow(in dirURL: URL) -> Bool {
+        let markerCandidates: [(filename: String, requiredKeys: Set<String>)] = [
+            ("Status.plist", ["BackupState", "IsFullBackup", "SnapshotState", "Target Identifier", "Product Version"]),
+            ("Manifest.plist", ["Lockdown", "BackupKeyBag", "Applications", "IsEncrypted", "SystemDomainsVersion", "IsFullBackup"])
+        ]
+        for candidate in markerCandidates {
+            let plistURL = dirURL.appendingPathComponent(candidate.filename)
+            var st = stat()
+            guard lstat(plistURL.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_size > 0,
+                  st.st_size <= 16 * 1024 * 1024,
+                  let data = try? IPAPackageScanner.readBoundedRegularFileDirectNoFollow(at: plistURL, maxBytes: 16 * 1024 * 1024),
+                  let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+                  let dict = obj as? [String: Any],
+                  dict.keys.contains(where: { candidate.requiredKeys.contains($0) }) else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func auditMobileBackupNestedSQLiteObjectsNoFollow(
+        in backupDirURL: URL,
+        manifestDBURL: URL,
+        pipeline: SecurityPipeline,
+        baseFinding: ScanFinding
+    ) throws -> ScanFinding {
+        let rootManifestLower = manifestDBURL.path.lowercased()
+        let rootExcludedLower: Set<String> = [
+            rootManifestLower,
+            rootManifestLower + "-wal",
+            rootManifestLower + "-journal"
+        ]
+
+        var allIndicators = baseFinding.indicators
+        var allMatched = Set(baseFinding.evidence.matchedSymbols)
+        var escapingLinks = baseFinding.evidence.escapingSymlinks
+        var discoveredSQLiteURLs: [URL] = []
+        var discoveredLowerPaths: Set<String> = []
+        var visited = 0
+        let maxVisited = 200_000
+        let maxDepth = 16
+        var hitDepthOrEntryLimit = false
+        var unreadableSubdirs: [String] = []
+
+        func openDirNoFollow(_ path: String, expectedStat: stat) -> UnsafeMutablePointer<DIR>? {
+            let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            var fst = stat()
+            guard fstat(fd, &fst) == 0,
+                  (fst.st_mode & S_IFMT) == S_IFDIR,
+                  fst.st_dev == expectedStat.st_dev,
+                  fst.st_ino == expectedStat.st_ino,
+                  let dp = fdopendir(fd) else {
+                Darwin.close(fd)
+                return nil
+            }
+            return dp
+        }
+
+        func walk(dirURL: URL, depth: Int) {
+            if visited >= maxVisited {
+                hitDepthOrEntryLimit = true
+                return
+            }
+            var dst = stat()
+            guard lstat(dirURL.path, &dst) == 0, (dst.st_mode & S_IFMT) == S_IFDIR else {
+                return
+            }
+            guard let dp = openDirNoFollow(dirURL.path, expectedStat: dst) else {
+                unreadableSubdirs.append(dirURL.path)
+                return
+            }
+            defer { closedir(dp) }
+
+            var names: [String] = []
+            while let ent = readdir(dp) {
+                let name = withUnsafeBytes(of: ent.pointee.d_name) { raw -> String in
+                    String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
+                }
+                if name != "." && name != ".." && name != ".DS_Store" {
+                    names.append(name)
+                }
+            }
+            names.sort()
+
+            for name in names {
+                if visited >= maxVisited {
+                    hitDepthOrEntryLimit = true
+                    break
+                }
+                visited += 1
+                let childURL = dirURL.appendingPathComponent(name)
+                let lowerChildPath = childURL.path.lowercased()
+                var cst = stat()
+                guard lstat(childURL.path, &cst) == 0 else { continue }
+                let mode = cst.st_mode & S_IFMT
+                if mode == S_IFLNK {
+                    let symInd = ThreatIndicator(
+                        signature: "BACKUP_SYMLINK_TRAP",
+                        description: WQLocale.pick(
+                            en: "MobileBackup directory contains a symbolic link ('\(childURL.lastPathComponent)'), which is never produced in genuine local Finder/iTunes backups and indicates symlink-escape tampering.",
+                            zh: "MobileBackup 备份目录内出现符号链接 ('\(childURL.lastPathComponent)')，正常本地备份绝不会生成软链接文件，存在软链接穿越篡改特征。"
+                        ),
+                        category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                        location: childURL.path,
+                        severity: .highRisk
+                    )
+                    allIndicators.append(symInd)
+                    allMatched.insert(symInd.signature)
+                    escapingLinks.append(childURL.path)
+                } else if mode == S_IFDIR {
+                    if depth + 1 > maxDepth {
+                        hitDepthOrEntryLimit = true
+                    } else {
+                        walk(dirURL: childURL, depth: depth + 1)
+                    }
+                } else if mode == S_IFREG && cst.st_size >= 28 && !rootExcludedLower.contains(lowerChildPath) {
+                    if let (pfx, fsz) = IPAPackageScanner.readPrefixBytesAndSize(of: childURL, maxBytes: 16),
+                       ExpandedThreatCatalog.isSQLiteOrJournalHeader(pfx, fileSize: fsz) {
+                        discoveredSQLiteURLs.append(childURL)
+                        discoveredLowerPaths.insert(lowerChildPath)
+                    }
+                }
+            }
+        }
+
+        walk(dirURL: backupDirURL, depth: 0)
+
+        if hitDepthOrEntryLimit {
+            let truncInd = ThreatIndicator(
+                signature: "BACKUP_SCAN_TRUNCATED",
+                description: WQLocale.pick(
+                    en: "MobileBackup directory exceeds safe nesting depth (\(maxDepth)) or file count (\(maxVisited)) ceiling; anomalous directory structure may conceal tampered SQLite payloads.",
+                    zh: "MobileBackup 备份目录超出安全嵌套深度 (\(maxDepth) 层) 或条目上限 (\(maxVisited) 项)，异常目录结构可能被用于藏匿篡改载荷。"
+                ),
+                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                location: backupDirURL.path,
+                severity: .highRisk
+            )
+            allIndicators.append(truncInd)
+            allMatched.insert(truncInd.signature)
+        }
+        for unreadable in unreadableSubdirs.prefix(8) {
+            let unreadInd = ThreatIndicator(
+                signature: "BACKUP_UNREADABLE_SUBDIR",
+                description: WQLocale.pick(
+                    en: "MobileBackup directory contains an unreadable subdirectory ('\(unreadable)') blocking complete backup payload verification.",
+                    zh: "MobileBackup 备份目录存在无法读取的子目录 ('\(unreadable)')，阻碍了备份载荷完整校验。"
+                ),
+                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                location: unreadable,
+                severity: .highRisk
+            )
+            allIndicators.append(unreadInd)
+            allMatched.insert(unreadInd.signature)
+        }
+
+        // Correlate hashed MobileBackup `<BackupDir>/<2-hex>/<40-hex>` sidecars (`SHA1("<domain>-<relativePath>-wal")` -> `SHA1("<domain>-<relativePath>")`)
+        func sha1Hex(_ s: String) -> String {
+            Insecure.SHA1.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        var backupWalToBaseID: [String: String] = [:]
+        // Pre-seed well-known Apple Books / iTunes download DB pairs even when omitted from `Files` rows
+        let blDir = String(IOCTokenArmor.tBookSQLite.split(separator: ".").first ?? "")
+        let sysSharedPfx = IOCTokenArmor.tSysSharedContainerDomain
+        let sysContPfx = IOCTokenArmor.tSysContainerDomain
+        let bookDaemon = IOCTokenArmor.tBookDaemon
+        let bookDB = IOCTokenArmor.tBookSQLite
+        let dlDB = IOCTokenArmor.tDownloadsSQLite
+        let wellKnownBookPairs: [(String, String)] = [
+            ("\(sysSharedPfx)systemgroup.\(bookDaemon)", "Documents/\(blDir)/\(bookDB)"),
+            ("\(sysContPfx)\(bookDaemon)", "Documents/\(blDir)/\(bookDB)"),
+            ("\(sysSharedPfx)systemgroup.\(bookDaemon)", "Documents/\(bookDB)"),
+            ("\(sysContPfx)\(bookDaemon)", "Documents/\(bookDB)"),
+            ("HomeDomain", "Library/Books/\(bookDB)"),
+            ("MediaDomain", "Media/Books/\(bookDB)"),
+            ("MediaDomain", "Books/\(bookDB)"),
+            ("MediaDomain", "Media/Downloads/\(dlDB)"),
+            ("MediaDomain", "Downloads/\(dlDB)")
+        ]
+        for (dom, rel) in wellKnownBookPairs {
+            let baseHash = sha1Hex("\(dom)-\(rel)")
+            backupWalToBaseID[sha1Hex("\(dom)-\(rel)-wal")] = baseHash
+            backupWalToBaseID[sha1Hex("\(dom)-\(rel)-journal")] = baseHash
+        }
+        let manifestRows = ExpandedThreatCatalog.extractMobileBackupFilesDomainPaths(at: manifestDBURL)
+        var domainRelToFileID: [String: String] = [:]
+        for row in manifestRows {
+            let key = "\(row.domain)\u{0}\(row.relativePath)".lowercased()
+            domainRelToFileID[key] = row.fileID.lowercased()
+        }
+        for row in manifestRows {
+            if let baseRel = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(row.relativePath) {
+                let computedBase = sha1Hex("\(row.domain)-\(baseRel)")
+                let recordedBase = domainRelToFileID["\(row.domain)\u{0}\(baseRel)".lowercased()] ?? computedBase
+                backupWalToBaseID[row.fileID.lowercased()] = recordedBase
+                backupWalToBaseID[sha1Hex("\(row.domain)-\(row.relativePath)")] = computedBase
+            }
+        }
+
+        let orderedBackupSQLite = discoveredSQLiteURLs.sorted { lhs, rhs in
+            let lIsSidecar = (ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(lhs.path) != nil)
+                || (backupWalToBaseID[lhs.lastPathComponent.lowercased()] != nil)
+            let rIsSidecar = (ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(rhs.path) != nil)
+                || (backupWalToBaseID[rhs.lastPathComponent.lowercased()] != nil)
+            if lIsSidecar != rIsSidecar { return !lIsSidecar }
+            return lhs.path < rhs.path
+        }
+
+        var backupManifestSchemas: Set<String> = []
+        var backupBookSchemas: [String: ExpandedThreatCatalog.BookRestoreSchemaKind] = [:]
+
+        for sqURL in orderedBackupSQLite {
+            let lowerFull = sqURL.path.lowercased()
+            let lowerLeaf = sqURL.lastPathComponent.lowercased()
+            let directBase = ExpandedThreatCatalog.baseSQLitePathForJournalOrWAL(sqURL.path)?.lowercased()
+            let hashedBaseID = backupWalToBaseID[lowerLeaf]
+
+            let forceManifest = (directBase.map { backupManifestSchemas.contains($0) } ?? false)
+                || (hashedBaseID.map { backupManifestSchemas.contains($0) } ?? false)
+            let forceBR = (directBase.flatMap { backupBookSchemas[$0] })
+                ?? (hashedBaseID.flatMap { backupBookSchemas[$0] })
+                ?? .none
+
+            let res = ExpandedThreatCatalog.evaluateSQLiteFileNoFollowWithContext(
+                at: sqURL,
+                location: sqURL.lastPathComponent,
+                forceManifestSchemaPresent: forceManifest,
+                forceBookRestoreSchema: forceBR,
+                isEmbeddedInAppOrContainer: false
+            )
+            if res.hasManifestSchema {
+                backupManifestSchemas.insert(lowerFull)
+                backupManifestSchemas.insert(lowerLeaf)
+            }
+            if res.bookRestoreSchemaKind != .none {
+                backupBookSchemas[lowerFull] = (backupBookSchemas[lowerFull] ?? .none).merged(with: res.bookRestoreSchemaKind)
+                backupBookSchemas[lowerLeaf] = (backupBookSchemas[lowerLeaf] ?? .none).merged(with: res.bookRestoreSchemaKind)
+            }
+            for ind in res.indicators {
+                allIndicators.append(ind)
+                allMatched.insert(ind.signature)
+            }
+        }
+
+        if allIndicators.count == baseFinding.indicators.count {
+            return baseFinding
+        }
+        let mergedTier: RiskTier = allIndicators.contains(where: { $0.severity == .highRisk }) ? .highRisk :
+            (allIndicators.contains(where: { $0.severity == .caution }) ? .caution : baseFinding.riskTier)
+        let mergedEvidence = AuditEvidence(
+            matchedSymbols: Array(allMatched).sorted(),
+            linkedDylibs: baseFinding.evidence.linkedDylibs,
+            hasAppGroups: false,
+            appGroups: [],
+            installChannel: .developerSideloaded,
+            cryptid: 0,
+            isFairPlayEncrypted: false,
+            escapingSymlinks: escapingLinks,
+            dynamicLoadingPresent: false,
+            pathEnumerationPresent: false,
+            remediationGuidance: WQLocale.pick(
+                en: "MobileBackup directory contains weaponized SQLite/BookRestore payloads or symbolic link traps. Quarantine this backup and do NOT restore it to any iOS device.",
+                zh: "MobileBackup 备份目录内检出恶意 SQLite / BookRestore 载荷或符号链接陷阱，请立即隔离该备份，严禁恢复至任何 iOS 设备。"
+            ),
+            isWhitelistEligible: mergedTier != .highRisk,
+            isTeamIdWhitelistVerified: false
+        )
+        return ScanFinding(
+            bundleId: backupDirURL.lastPathComponent,
+            displayName: backupDirURL.lastPathComponent,
+            version: "1.0",
+            teamId: nil,
+            executablePath: manifestDBURL.path,
+            bundlePath: backupDirURL.path,
+            installChannel: .developerSideloaded,
+            riskTier: mergedTier,
+            isWhitelisted: false,
+            whitelistedToolName: nil,
+            indicators: allIndicators,
+            evidence: mergedEvidence,
+            scanTimestamp: Date()
+        )
+    }
+
+    private func scanTargetOrEmitMalformedFinding(at url: URL) -> ScanFinding? {
+        let cleanPath = IPAPackageScanner.stripTrailingSlashes(url.path)
+        do {
+            return try self.scanAnyTarget(at: url)
         } catch {
             // Skip ONLY if the entry genuinely disappeared (ENOENT/ENOTDIR on lstat) or hit OS sandbox EACCES/EPERM in system containers
             var lst = stat()
@@ -2122,13 +2848,15 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             let mainExecCanonical = IPAPackageScanner.lexicalStandardizedPath(execURL.path)
             let mainExecResolved = IPAPackageScanner.lexicalStandardizedPath(execURL.resolvingSymlinksInPath().path)
             var subEscapes: [String] = []
+            var subTruncated = false
             let candidates = IPAPackageScanner.enumerateCandidateFiles(
                 in: appRootURL,
                 bundleRootResolvedPrefix: appResolvedPrefix,
                 escapingSymlinks: &subEscapes,
-                bundleRootURL: appRootURL
+                bundleRootURL: appRootURL,
+                didTruncate: &subTruncated
             )
-            if !subEscapes.isEmpty {
+            if !subEscapes.isEmpty || subTruncated {
                 return true
             }
             for cand in candidates {
@@ -2237,9 +2965,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                 return
             }
 
-            let rootInfoPath = (cleanDirPath as NSString).appendingPathComponent("Info.plist")
-            var rootInfoLst = stat()
-            let rootIsExtensionlessBundle = (lstat(rootInfoPath, &rootInfoLst) == 0)
+            let rootIsExtensionlessBundle = Self.isRealBundleDirectoryNoFollow(dirURL)
             if rootIsExtensionlessBundle {
                 appendUnique(dirURL, requireSelfSignedCheck: false)
                 // Do NOT return early: continue walking with POSIX readdir so `.ipa`/`.tipa` archives in `Documents/`
@@ -2303,13 +3029,9 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                         }
                     } else if mode == S_IFDIR && fExt != "bundle" {
                         var childIsExtensionless = insideExtensionlessBundle
-                        if !insideExtensionlessBundle {
-                            let subInfo = (childPath as NSString).appendingPathComponent("Info.plist")
-                            var subInfoLst = stat()
-                            if lstat(subInfo, &subInfoLst) == 0 {
-                                appendUnique(childURL, requireSelfSignedCheck: false)
-                                childIsExtensionless = true
-                            }
+                        if !insideExtensionlessBundle && Self.isRealBundleDirectoryNoFollow(childURL) {
+                            appendUnique(childURL, requireSelfSignedCheck: false)
+                            childIsExtensionless = true
                         }
                         walkNoFollow(currentDirPath: childPath, depth: depth + 1, insideExtensionlessBundle: childIsExtensionless)
                     }
@@ -2426,15 +3148,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             var items: [ScanFinding] = []
             var count = 0
             for url in specificTargets {
-                let f: ScanFinding
-                let ext = url.pathExtension.lowercased()
-                if ext == "ipa" || ext == "tipa" {
-                    f = try self.scanIPA(at: url)
-                } else if ext == "app" || ext == "appex" || ext == "xpc" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
-                    f = try self.scanBundle(at: url)
-                } else {
-                    f = try self.scanBinary(at: url)
-                }
+                let f = try self.scanAnyTarget(at: url)
                 items.append(f)
                 count += 1
                 progressHandler?(ScanProgress(

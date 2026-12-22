@@ -68,13 +68,13 @@ final class AdversarialM3It2Challenger2Tests: XCTestCase {
 
         // Check aggregate counts
         let report_26_7_2 = engine.evaluate(osVersion: v26_7_2)
-        XCTAssertEqual(report_26_7_2.totalEvaluated, 13)
-        XCTAssertEqual(report_26_7_2.exposedCount, 5, "iOS 26.7.2 must have exactly 5 exposed CVEs")
+        XCTAssertEqual(report_26_7_2.totalEvaluated, 19)
+        XCTAssertEqual(report_26_7_2.exposedCount, 11, "iOS 26.7.2 must have exactly 11 exposed CVEs")
         XCTAssertEqual(report_26_7_2.overallRiskTier, .highRisk)
 
         let report_26_7_3 = engine.evaluate(osVersion: v26_7_3)
-        XCTAssertEqual(report_26_7_3.totalEvaluated, 13)
-        XCTAssertEqual(report_26_7_3.exposedCount, 1, "iOS 26.7.3 must have exactly 1 exposed CVE (worse_query 0day)")
+        XCTAssertEqual(report_26_7_3.totalEvaluated, 19)
+        XCTAssertEqual(report_26_7_3.exposedCount, 7, "iOS 26.7.3 must have exactly 7 exposed CVEs (worse_query + 6 Dec 2026 CVEs)")
         XCTAssertEqual(report_26_7_3.overallRiskTier, .highRisk)
     }
 
@@ -129,13 +129,13 @@ final class AdversarialM3It2Challenger2Tests: XCTestCase {
 
         // Check aggregate counts
         let report_27_2_0 = engine.evaluate(osVersion: v27_2_0)
-        XCTAssertEqual(report_27_2_0.totalEvaluated, 13)
-        XCTAssertEqual(report_27_2_0.exposedCount, 5, "iOS 27.2.0 must have exactly 5 exposed CVEs")
+        XCTAssertEqual(report_27_2_0.totalEvaluated, 19)
+        XCTAssertEqual(report_27_2_0.exposedCount, 11, "iOS 27.2.0 must have exactly 11 exposed CVEs")
         XCTAssertEqual(report_27_2_0.overallRiskTier, .highRisk)
 
         let report_27_2_1 = engine.evaluate(osVersion: v27_2_1)
-        XCTAssertEqual(report_27_2_1.totalEvaluated, 13)
-        XCTAssertEqual(report_27_2_1.exposedCount, 1, "iOS 27.2.1 must have exactly 1 exposed CVE (0day only)")
+        XCTAssertEqual(report_27_2_1.totalEvaluated, 19)
+        XCTAssertEqual(report_27_2_1.exposedCount, 7, "iOS 27.2.1 must have exactly 7 exposed CVEs")
         XCTAssertEqual(report_27_2_1.overallRiskTier, .highRisk)
     }
 
@@ -152,9 +152,10 @@ final class AdversarialM3It2Challenger2Tests: XCTestCase {
         XCTAssertTrue(engine.isVulnerable(.webkitSandboxEscape, in: v25))
         XCTAssertTrue(engine.isVulnerable(.accessorySetupBluetooth, in: v25))
         XCTAssertTrue(engine.isVulnerable(.bookRestoreEscape, in: v25))
+        XCTAssertTrue(engine.isVulnerable(.mobileBackupSQLite0day, in: v25))
 
-        // iOS 27.3 and iOS 28.0 (worse_query 0day patched in iOS 27.3+)
-        for safeVer in [SystemOSVersion(major: 27, minor: 3, patch: 0), SystemOSVersion(major: 28, minor: 0, patch: 0)] {
+        // iOS 27.3.1 and iOS 28.0 (all 19 cataloged CVEs patched in iOS 27.3.1+)
+        for safeVer in [SystemOSVersion(major: 27, minor: 3, patch: 1), SystemOSVersion(major: 28, minor: 0, patch: 0)] {
             for cve in FirmwareCVEID.allCases {
                 XCTAssertFalse(engine.isVulnerable(cve, in: safeVer), "\(cve.rawValue) must be patched in \(safeVer.displayString)")
             }
