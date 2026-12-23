@@ -1846,7 +1846,7 @@ public final class CSBlobParser: CSBlobParserProtocol, @unchecked Sendable {
         if !dummyEscapes.isEmpty {
             return .nonAppStoreSigner(subjectSummary: "CodeDirectory/CodeResources Mismatch")
         }
-        let nestedBundleExts: Set<String> = ["framework", "appex", "xpc", "app"]
+        let nestedBundleExts: Set<String> = ["framework", "appex", "xpc", "systemextension", "app"]
         let systemExemptTopDirs: Set<String> = ["_codesignature", "sc_info", "_masreceipt", "storekit"]
         var nestedBundleSealCache: [String: Bool] = [:]
 

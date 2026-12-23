@@ -463,7 +463,13 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "com.apple.siri.VoiceShortcuts.xpc": "0day:hotd0g:com.apple.siri.VoiceShortcuts.xpc",
             "com.apple.siriactionsd": "0day:hotd0g:com.apple.siriactionsd",
             "com.apple.mobileslideshow.PhotosFileProvider": "0day:hotd0g:com.apple.mobileslideshow.PhotosFileProvider",
-            "com.apple.FileProvider.LocalStorage": "0day:hotd0g:com.apple.FileProvider.LocalStorage"
+            "com.apple.FileProvider.LocalStorage": "0day:hotd0g:com.apple.FileProvider.LocalStorage",
+            "wloc-mitm attacker": "CVE-2026-114015:wloc-mitm",
+            "[wloc-mitm]": "CVE-2026-114015:wloc-mitm",
+            "libwloc_mitm": "CVE-2026-114015:libwloc_mitm",
+            "first certificate field is not TBSCertificate": "CVE-2026-114015:MalformedTBSCertificateLeaf",
+            "boringfail_cert": "CVE-2026-114015:boringfail",
+            "--boringfail": "CVE-2026-114015:boringfail"
         ]
 
         let rules = SignatureCatalog.standaloneExploitStringRules
@@ -648,11 +654,15 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             // 2. SignatureCatalog new rules
-            let newRules = [SignatureCatalog.directSyscallRule, SignatureCatalog.hotd0gObfuscatedTupleRule]
+            let newRules = [
+                SignatureCatalog.directSyscallRule,
+                SignatureCatalog.hotd0gObfuscatedTupleRule,
+                SignatureCatalog.localTunnelMitmTupleRule
+            ]
                 + Array(SignatureCatalog.standaloneExploitDylibRules.values)
                 + Array(SignatureCatalog.standaloneExploitSymbolRules.values)
                 + Array(SignatureCatalog.standaloneExploitStringRules.values)
-            XCTAssertEqual(newRules.count, 33)
+            XCTAssertEqual(newRules.count, 42)
             for rule in newRules {
                 let ind = rule.toIndicator()
                 XCTAssertFalse(containsAnyCJKOrHanScalars(ind.description), "EN rule description has CJK (\(rule.id)): \(ind.description)")
@@ -798,7 +808,11 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             // 2. SignatureCatalog new rules
-            let newRules = [SignatureCatalog.directSyscallRule, SignatureCatalog.hotd0gObfuscatedTupleRule]
+            let newRules = [
+                SignatureCatalog.directSyscallRule,
+                SignatureCatalog.hotd0gObfuscatedTupleRule,
+                SignatureCatalog.localTunnelMitmTupleRule
+            ]
                 + Array(SignatureCatalog.standaloneExploitDylibRules.values)
                 + Array(SignatureCatalog.standaloneExploitSymbolRules.values)
                 + Array(SignatureCatalog.standaloneExploitStringRules.values)
@@ -1070,16 +1084,16 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.4.1.ipa)
+    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.4.2.ipa)
 
     func test_round3_empiricalRealIPA_selfArmorZeroLeaksAndKnownToolSelfAudit() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.4.1.ipa")
+        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.4.2.ipa")
         guard FileManager.default.fileExists(atPath: ipaURL.path) else {
-            throw XCTSkip("build/WQGuard_v1.4.1.ipa not present at \(ipaURL.path)")
+            throw XCTSkip("build/WQGuard_v1.4.2.ipa not present at \(ipaURL.path)")
         }
 
         // 1. Direct inspection of Payload/WQGuard.app/WQGuard via NativeZIPArchiveReader + MachOParser
@@ -1089,7 +1103,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         let execEntry = try XCTUnwrap(
             entries.first { $0.path == "Payload/WQGuard.app/WQGuard" },
-            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.4.1.ipa"
+            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.4.2.ipa"
         )
         let execData = try zipReader.extract(entry: execEntry)
         XCTAssertGreaterThan(execData.count, 0)
@@ -1117,7 +1131,18 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "VCVoiceShortcutManagerXPCInterface",
             "resolveBookmarkData:completion:",
             "com.apple.mobileslideshow.PhotosFileProvider",
-            "com.apple.FileProvider.LocalStorage"
+            "com.apple.FileProvider.LocalStorage",
+            "wloc_mitm_start",
+            "wloc_mitm_set_target",
+            "wloc-mitm attacker",
+            "[wloc-mitm]",
+            "libwloc_mitm",
+            "first certificate field is not TBSCertificate",
+            "boringfail_cert",
+            "--boringfail",
+            "/clls/wloc",
+            "gs-loc.apple.com",
+            "gs-loc-cn.apple.com"
         ]
         for needle in all8ArmoredNeedles {
             XCTAssertNil(
@@ -1167,7 +1192,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
 
         XCTAssertEqual(finding.bundleId, "com.wqguard.app")
-        XCTAssertEqual(finding.version, "1.4.1")
+        XCTAssertEqual(finding.version, "1.4.2")
         XCTAssertEqual(finding.riskTier, .knownTool)
         XCTAssertTrue(finding.isWhitelisted)
         XCTAssertEqual(finding.whitelistedToolName, "WQGuard")
@@ -1180,13 +1205,15 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "CVE-2026-84493",
             "CVE-2026-145459",
             "CVE-2026-132413",
-            "0day:hotd0g"
+            "0day:hotd0g",
+            "CVE-2026-114015",
+            "NetworkExtension:SideloadedTunnel"
         ]
         for indicator in finding.indicators {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     indicator.signature.hasPrefix(prefix),
-                    "Real WQGuard_v1.4.1.ipa self-triggered indicator \(indicator.signature)"
+                    "Real WQGuard_v1.4.2.ipa self-triggered indicator \(indicator.signature)"
                 )
             }
         }
@@ -1194,7 +1221,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     sym.hasPrefix(prefix),
-                    "Real WQGuard_v1.4.1.ipa matchedSymbols unexpectedly contains \(sym)"
+                    "Real WQGuard_v1.4.2.ipa matchedSymbols unexpectedly contains \(sym)"
                 )
             }
         }

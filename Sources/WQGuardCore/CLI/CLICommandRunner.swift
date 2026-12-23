@@ -707,7 +707,7 @@ public enum CLICommandRunner: Sendable {
     }
 
     private static func discoverNestedPackageTargetsNoFollow(in rootURL: URL, maxDepth: Int = 8, maxEntries: Int = 16_384) -> [URL] {
-        let bundleExts: Set<String> = ["app", "appex", "xpc", "framework", "xcframework", "bundle"]
+        let bundleExts: Set<String> = ["app", "appex", "xpc", "systemextension", "framework", "xcframework", "bundle"]
         let archiveExts: Set<String> = ["ipa", "tipa"]
         var discovered: [URL] = []
         var discoveredPaths: Set<String> = []

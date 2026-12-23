@@ -154,19 +154,25 @@ public final class MachOScanner: @unchecked Sendable {
         // Build unencrypted byte buffers per slice (redacting genuine FairPlay encryptedRange bytes to NUL so partial
         // LC_ENCRYPTION_INFO_64 headers cannot hide unencrypted __cstring/__TEXT payloads while ciphertext never false-positives).
         var inspectableBuffers: [Data] = []
+        var inspectableGoRanges: [[Range<Int>]] = []
         var sawPartialUnencryptedContent = false
         for f in targetFiles {
             if !f.isFairPlayEncrypted || f.hasForgedPlaintextFairPlayRange {
                 inspectableBuffers.append(f.sliceData)
+                inspectableGoRanges.append(Self.extractGoReadOnlySectionRanges(in: f))
                 sawPartialUnencryptedContent = true
             } else if let er = f.encryptionInfo?.encryptedRange {
                 let headerSize = f.is64Bit ? MemoryLayout<mach_header_64>.size : MemoryLayout<mach_header>.size
                 let postHeaderStart = min(f.sliceData.count, headerSize + Int(f.sizeofcmds))
-                let hasExposedSectionOrText = f.segments.contains { seg in
+                let isSigDisqualified = f.codeSignatures.isEmpty
+                    || f.allCodeSignatureData.isEmpty
+                    || f.codeSignatures.contains { $0.datasize < 12 || UInt64($0.dataoff) + UInt64($0.datasize) > UInt64(f.sliceData.count) }
+                    || f.allCodeSignatureData.contains { CSBlobParser.shared.inspectCodeSignatureTrust(from: $0, sliceData: f.sliceData) != .appleAppStoreVerified }
+                let hasExposedExecOrText = f.segments.contains { seg in
                     guard seg.name == "__TEXT" || (seg.initialProtection & 0x04) != 0 else { return false }
                     for sect in seg.sections where sect.size > 0 {
                         if let sOff = Int(exactly: sect.offset), let sSz = Int(exactly: sect.size),
-                           sOff >= 0, sOff + sSz <= f.sliceData.count {
+                           sOff >= 0, !sOff.addingReportingOverflow(sSz).overflow, sOff + sSz <= f.sliceData.count {
                             if sOff < er.lowerBound || (sOff + sSz) > er.upperBound {
                                 return true
                             }
@@ -181,7 +187,19 @@ public final class MachOScanner: @unchecked Sendable {
                     }
                     return false
                 }
-                if hasExposedSectionOrText {
+                let hasExposedDisqualifiedDataSections = isSigDisqualified && f.segments.contains { seg in
+                    guard seg.name != "__TEXT" && seg.name != "__LINKEDIT" && seg.name != "__PAGEZERO" else { return false }
+                    for sect in seg.sections where sect.size > 0 {
+                        if let sOff = Int(exactly: sect.offset), let sSz = Int(exactly: sect.size),
+                           sOff >= 0, !sOff.addingReportingOverflow(sSz).overflow, sOff + sSz <= f.sliceData.count {
+                            if sOff < er.lowerBound || (sOff + sSz) > er.upperBound {
+                                return true
+                            }
+                        }
+                    }
+                    return false
+                }
+                if hasExposedExecOrText || hasExposedDisqualifiedDataSections {
                     var masked = f.sliceData
                     let clampLo = max(0, min(er.lowerBound, masked.count))
                     let clampHi = max(clampLo, min(er.upperBound, masked.count))
@@ -189,11 +207,13 @@ public final class MachOScanner: @unchecked Sendable {
                         masked.resetBytes(in: clampLo..<clampHi)
                     }
                     inspectableBuffers.append(masked)
+                    inspectableGoRanges.append(Self.extractGoReadOnlySectionRanges(in: f))
                     sawPartialUnencryptedContent = true
                 }
             } else {
                 // `cryptid != 0` with `cryptsize == 0` (`encryptedRange == nil`): zero encrypted bytes, so full slice is plaintext.
                 inspectableBuffers.append(f.sliceData)
+                inspectableGoRanges.append(Self.extractGoReadOnlySectionRanges(in: f))
                 sawPartialUnencryptedContent = true
             }
         }
@@ -215,6 +235,25 @@ public final class MachOScanner: @unchecked Sendable {
             for extra in SignatureCatalog.standaloneExploitCandidateStrings where !candidateStrings.contains(extra) {
                 candidateStrings.append(extra)
             }
+            let localMitmEndpointTokens: [String] = [
+                IOCTokenArmor.tLmLocPath,
+                IOCTokenArmor.tLmLocHostA,
+                IOCTokenArmor.tLmLocHostB
+            ]
+            for extra in localMitmEndpointTokens where !candidateStrings.contains(extra) {
+                candidateStrings.append(extra)
+            }
+            let structuredLocalMitmKeys: Set<String> = [
+                IOCTokenArmor.tLmSubject,
+                IOCTokenArmor.tLmTag,
+                IOCTokenArmor.tLmArchive,
+                IOCTokenArmor.tLmTbsErr,
+                IOCTokenArmor.tLmBfCert,
+                IOCTokenArmor.tLmBfOpt,
+                IOCTokenArmor.tLmLocPath,
+                IOCTokenArmor.tLmLocHostA,
+                IOCTokenArmor.tLmLocHostB
+            ]
             let caseInsensitiveFwKeys = Set(SignatureCatalog.standaloneExploitDylibRules.keys).union([SignatureCatalog.targetDylibName])
             let standaloneSymKeys = Set(SignatureCatalog.standaloneExploitSymbolRules.keys)
             let exactTokenDaemonKeys: Set<String> = [
@@ -300,6 +339,43 @@ public final class MachOScanner: @unchecked Sendable {
                         inRawToken = checkRawToo && rawData != nil && Self.containsForgedFileProviderBookmarkTarget(in: rawData!, providerId: target)
                     }
                     if inSliceToken || inRawToken || symbolSet.contains(target) {
+                        appendTextStringOnce(target)
+                    }
+                } else if structuredLocalMitmKeys.contains(target) {
+                    var inSliceMitm = false
+                    for bufIdx in 0..<inspectableBuffers.count {
+                        let goRanges = bufIdx < inspectableGoRanges.count ? inspectableGoRanges[bufIdx] : []
+                        if Self.containsStructuredLocalMitmToken(in: inspectableBuffers[bufIdx], goSectionRanges: goRanges, token: target) {
+                            inSliceMitm = true
+                            break
+                        }
+                    }
+                    let rawGoRanges: [Range<Int>] = {
+                        guard checkRawToo, let rData = rawData else { return [] }
+                        let totalU64 = UInt64(rData.count)
+                        let sliceLenU64 = UInt64(primary.sliceData.count)
+                        guard let matchedSlice = primary.slicesInContainer.first(where: {
+                            $0.cpuType == primary.cpuType
+                                && $0.cpuSubtype == primary.cpuSubtype
+                                && $0.size == sliceLenU64
+                                && $0.size <= totalU64
+                                && $0.offset <= totalU64 - $0.size
+                        }), let shift = Int(exactly: matchedSlice.offset) else {
+                            return []
+                        }
+                        return Self.extractGoReadOnlySectionRanges(in: primary).compactMap { r in
+                            let (lo, loOv) = r.lowerBound.addingReportingOverflow(shift)
+                            let (hi, hiOv) = r.upperBound.addingReportingOverflow(shift)
+                            guard !loOv, !hiOv, lo >= 0, hi <= rData.count, lo < hi else { return nil }
+                            return lo..<hi
+                        }
+                    }()
+                    let inRawMitm = checkRawToo && rawData != nil && Self.containsStructuredLocalMitmToken(
+                        in: rawData!,
+                        goSectionRanges: rawGoRanges,
+                        token: target
+                    )
+                    if inSliceMitm || inRawMitm || symbolSet.contains(target) {
                         appendTextStringOnce(target)
                     }
                 } else if caseInsensitiveFwKeys.contains(target) && target != SignatureCatalog.targetDylibName {
@@ -417,6 +493,7 @@ public final class MachOScanner: @unchecked Sendable {
                     IOCTokenArmor.tPhotoLibFw,
                     IOCTokenArmor.tAssetsLibFw,
                     IOCTokenArmor.tAccSetupFw,
+                    IOCTokenArmor.tNEFw,
                     "\(privFwPfx)\(IOCTokenArmor.tMobileBackupFw)",
                     IOCTokenArmor.tTCCPrivFw,
                     "\(privFwPfx)\(IOCTokenArmor.tVoiceShortcutsFw)"
@@ -542,6 +619,7 @@ public final class MachOScanner: @unchecked Sendable {
             }
 
             let sortedStringRules = SignatureCatalog.standaloneExploitStringRules.sorted { $0.key < $1.key }
+            let structuredMitmStringRuleKeys = Self.cachedStructuredLocalMitmStringRuleKeys
             for str in details.textStrings {
                 for (pattern, rule) in sortedStringRules {
                     let matched: Bool
@@ -549,6 +627,8 @@ public final class MachOScanner: @unchecked Sendable {
                         matched = true
                     } else if pattern == IOCTokenArmor.tTCCDaemon && str == IOCTokenArmor.tTCCDaemonSys {
                         matched = false
+                    } else if structuredMitmStringRuleKeys.contains(pattern) {
+                        matched = Self.containsStructuredLocalMitmToken(in: Data(str.utf8), goSectionRanges: [], token: pattern)
                     } else {
                         matched = str.contains(pattern)
                     }
@@ -594,6 +674,12 @@ public final class MachOScanner: @unchecked Sendable {
             || context.installChannel.isSideloadedOrEnterprise
             || context.disqualifyAppStoreExemption
         let hasHotd0gObfuscatedTuple = canEvaluatePreGateTuple && Self.matchesHotd0gObfuscatedSymbolTuple(details.symbols)
+        let hasLocalTunnelMitmTuple = (canEvaluatePreGateTuple || (!details.textStrings.isEmpty && context.installChannel != .appStore))
+            && Self.matchesLocalTunnelMitmTuple(
+                linkedDylibs: details.linkedDylibs,
+                symbols: details.symbols,
+                textStrings: details.textStrings
+            )
 
         let hasStandaloneExploits = !standalonePathEnumMatches.isEmpty
             || !dynamicPathEnumMatches.isEmpty
@@ -604,6 +690,7 @@ public final class MachOScanner: @unchecked Sendable {
             || !standaloneStringMatches.isEmpty
             || !standaloneCStringMatches.isEmpty
             || hasHotd0gObfuscatedTuple
+            || hasLocalTunnelMitmTuple
         
         // 1. Layer 1 Gating Check (only fast-paths when both App Groups AND all App-Group-independent exploits are absent)
         let gating = EntitlementGating.evaluate(hasAppGroups: hasAppGroups, appGroups: context.appGroups)
@@ -709,6 +796,14 @@ public final class MachOScanner: @unchecked Sendable {
             if !alreadyHasExplicitHotd0g {
                 appendUniqueIndicator(SignatureCatalog.hotd0gObfuscatedTupleRule.toIndicator())
                 matchedSymbols.append(SignatureCatalog.hotd0gObfuscatedTupleRule.pattern)
+            }
+        }
+
+        if hasLocalTunnelMitmTuple {
+            let alreadyHasLocalMitm = indicators.contains { $0.signature == SignatureCatalog.localTunnelMitmTupleRule.pattern }
+            if !alreadyHasLocalMitm {
+                appendUniqueIndicator(SignatureCatalog.localTunnelMitmTupleRule.toIndicator())
+                matchedSymbols.append(SignatureCatalog.localTunnelMitmTupleRule.pattern)
             }
         }
         
@@ -1039,12 +1134,83 @@ public final class MachOScanner: @unchecked Sendable {
     }
 
     private static let cachedVoiceShortcutSwiftMangledTargets: [(target: String, lenPrefixed: String, lenPrefixedUTF8: Data, rule: SignatureCatalog.Rule)] = {
-        [IOCTokenArmor.tVCVoiceShortcutIface, IOCTokenArmor.tVCVoiceShortcutWrapper].compactMap { target in
+        [
+            IOCTokenArmor.tVCVoiceShortcutIface,
+            IOCTokenArmor.tVCVoiceShortcutWrapper,
+            IOCTokenArmor.tLmStart,
+            IOCTokenArmor.tLmTarget
+        ].compactMap { target in
             guard let rule = SignatureCatalog.standaloneExploitSymbolRules[target] else { return nil }
             let lp = "\(target.utf8.count)\(target)"
             return (target: target, lenPrefixed: lp, lenPrefixedUTF8: Data(lp.utf8), rule: rule)
         }
     }()
+
+    private static let cachedStructuredLocalMitmStringRuleKeys: Set<String> = [
+        IOCTokenArmor.tLmSubject,
+        IOCTokenArmor.tLmTag,
+        IOCTokenArmor.tLmArchive,
+        IOCTokenArmor.tLmTbsErr,
+        IOCTokenArmor.tLmBfCert,
+        IOCTokenArmor.tLmBfOpt
+    ]
+
+    private static let cachedNetworkExtensionTunnelClasses: [String] = [
+        IOCTokenArmor.tNEPktProv,
+        IOCTokenArmor.tNEPktSet,
+        IOCTokenArmor.tNEAppProv,
+        IOCTokenArmor.tNEFltData,
+        IOCTokenArmor.tNEFltPkt,
+        IOCTokenArmor.tNEDnsProv,
+        IOCTokenArmor.tNETrnProv,
+        IOCTokenArmor.tNETunMgr,
+        IOCTokenArmor.tNETunProto,
+        IOCTokenArmor.tNEVpnMgr,
+        IOCTokenArmor.tNEPrxSet,
+        IOCTokenArmor.tNEPrxSrv
+    ]
+
+    private static let cachedNETunnelClassSet: Set<String> = Set(cachedNetworkExtensionTunnelClasses)
+    private static let cachedNETunnelLenPrefixedClasses: [(cls: String, lp: String)] = cachedNetworkExtensionTunnelClasses.map {
+        (cls: $0, lp: "\($0.utf8.count)\($0)")
+    }
+    private static let cachedSetTunSel: String = IOCTokenArmor.tSetTunSel
+    private static let cachedSetPrxSel: String = IOCTokenArmor.tSetPrxSel
+    private static let cachedNEFwLower: String = IOCTokenArmor.tNEFw.lowercased()
+
+    private enum LocalMitmTokenKind {
+        case exactPhrase
+        case logTag
+        case flagOpt
+        case libOrModule
+        case locPath
+        case locHost
+    }
+
+    private static let cachedLocalMitmTokenSpecs: [String: (kind: LocalMitmTokenKind, lowerBytes: [UInt8])] = {
+        let entries: [(String, LocalMitmTokenKind)] = [
+            (IOCTokenArmor.tLmSubject, .exactPhrase),
+            (IOCTokenArmor.tLmTbsErr, .exactPhrase),
+            (IOCTokenArmor.tLmTag, .logTag),
+            (IOCTokenArmor.tLmBfOpt, .flagOpt),
+            (IOCTokenArmor.tLmArchive, .libOrModule),
+            (IOCTokenArmor.tLmBfCert, .libOrModule),
+            (IOCTokenArmor.tLmLocPath, .locPath),
+            (IOCTokenArmor.tLmLocHostA, .locHost),
+            (IOCTokenArmor.tLmLocHostB, .locHost)
+        ]
+        var dict: [String: (kind: LocalMitmTokenKind, lowerBytes: [UInt8])] = [:]
+        for (tok, kind) in entries {
+            dict[tok] = (kind: kind, lowerBytes: Array(tok.lowercased().utf8))
+        }
+        return dict
+    }()
+
+    private static let cachedLocHostALower: String = IOCTokenArmor.tLmLocHostA.lowercased()
+    private static let cachedLocHostBLower: String = IOCTokenArmor.tLmLocHostB.lowercased()
+    private static let cachedDotLocHostALower: String = "." + IOCTokenArmor.tLmLocHostA.lowercased()
+    private static let cachedDotLocHostBLower: String = "." + IOCTokenArmor.tLmLocHostB.lowercased()
+    private static let cachedLocPathLower: String = IOCTokenArmor.tLmLocPath.lowercased()
 
     private static let cachedDynamicCSymbolTokens: [(token: String, utf8: Data)] = {
         [
@@ -1066,12 +1232,14 @@ public final class MachOScanner: @unchecked Sendable {
             IOCTokenArmor.tSyscallSym,
             IOCTokenArmor.tCFURLCreateBm,
             IOCTokenArmor.tCFURLCreateBmFile,
-            IOCTokenArmor.tCFURLResolveBm
+            IOCTokenArmor.tCFURLResolveBm,
+            IOCTokenArmor.tLmStart,
+            IOCTokenArmor.tLmTarget
         ].map { (token: $0, utf8: Data($0.utf8)) }
     }()
 
     private static let cachedDynamicClassTokens: [(token: String, utf8: Data)] = {
-        [
+        ([
             IOCTokenArmor.tPLPhotoLib,
             IOCTokenArmor.tASAccSess,
             IOCTokenArmor.tUIPasteboard,
@@ -1080,7 +1248,7 @@ public final class MachOScanner: @unchecked Sendable {
             IOCTokenArmor.tVCVoiceShortcutWrapper,
             IOCTokenArmor.tXPCConnCls,
             IOCTokenArmor.tFPSbxWrapperCls
-        ].map { (token: $0, utf8: Data($0.utf8)) }
+        ] + cachedNetworkExtensionTunnelClasses).map { (token: $0, utf8: Data($0.utf8)) }
     }()
 
     private static let cachedDynamicSelectorTokens: [(token: String, utf8: Data)] = {
@@ -1093,7 +1261,9 @@ public final class MachOScanner: @unchecked Sendable {
             IOCTokenArmor.tBmDataWithOptsSel,
             IOCTokenArmor.tBmDataContentsSel,
             IOCTokenArmor.tURLResolveBmSel,
-            IOCTokenArmor.tInitResolveBmSel
+            IOCTokenArmor.tInitResolveBmSel,
+            IOCTokenArmor.tSetTunSel,
+            IOCTokenArmor.tSetPrxSel
         ].map { (token: $0, utf8: Data($0.utf8)) }
     }()
 
@@ -1431,6 +1601,585 @@ public final class MachOScanner: @unchecked Sendable {
             }
         }
         return false
+    }
+
+    /// Detects NetworkExtension full-traffic tunnel, proxy, or VPN provider/manager classes & selectors in binary symbols,
+    /// deliberately excluding Wi-Fi SSID / Hotspot helpers (`NEHotspotNetwork`, `NEHotspotConfigurationManager`) to avoid IoT false positives.
+    internal static func hasNetworkExtensionTunnelBinarySignals(
+        linkedDylibs: [String],
+        symbols: [String]
+    ) -> (matched: Bool, detail: String?) {
+        let linksNEFramework = linkedDylibs.contains { $0.lowercased().contains(Self.cachedNEFwLower) }
+
+        for sym in symbols {
+            let clean = stripSymbolAndObjCClassPrefix(sym)
+            if Self.cachedNETunnelClassSet.contains(clean) {
+                return (true, clean)
+            }
+            let sel = extractObjCMethodSelector(sym) ?? sym
+            if sel == Self.cachedSetTunSel || clean == Self.cachedSetTunSel {
+                return (true, Self.cachedSetTunSel)
+            }
+            if linksNEFramework && (sel == Self.cachedSetPrxSel || clean == Self.cachedSetPrxSel) {
+                return (true, Self.cachedSetPrxSel)
+            }
+            let isSwiftMangled = sym.contains("_Tt")
+                || sym.contains("$s")
+                || sym.contains("$S")
+                || sym.contains("_T0")
+                || clean.hasPrefix("$s")
+                || clean.hasPrefix("$S")
+                || clean.hasPrefix("_Tt")
+                || clean.hasPrefix("_T0")
+            if isSwiftMangled && Self.containsContiguousNEBytes(clean) {
+                for entry in Self.cachedNETunnelLenPrefixedClasses {
+                    var searchStart = clean.startIndex
+                    while searchStart < clean.endIndex,
+                          let range = clean.range(of: entry.lp, range: searchStart..<clean.endIndex) {
+                        if hasValidSwiftLengthPrefixedBoundary(in: clean, before: range.lowerBound) {
+                            return (true, entry.cls)
+                        }
+                        searchStart = clean.index(after: range.lowerBound)
+                    }
+                }
+            }
+        }
+        return (false, nil)
+    }
+
+    @inline(__always)
+    private static func containsContiguousNEBytes(_ s: String) -> Bool {
+        var prevWasN = false
+        for b in s.utf8 {
+            if prevWasN && b == 0x45 { return true }
+            prevWasN = (b == 0x4E)
+        }
+        return false
+    }
+
+    /// Evaluates whether an unencrypted binary or bundle combines NetworkExtension tunnel/proxy interception capabilities
+    /// with Apple CoreLocation wireless-location HTTPS MITM endpoint targeting (`/clls/wloc`).
+    internal static func matchesLocalTunnelMitmTuple(
+        linkedDylibs: [String],
+        symbols: [String],
+        textStrings: [String],
+        hasExternalTunnelDeclaration: Bool = false
+    ) -> Bool {
+        let hasLocTarget = textStrings.contains(IOCTokenArmor.tLmLocPath)
+            || textStrings.contains { $0.lowercased().contains(Self.cachedLocPathLower) }
+        guard hasLocTarget else {
+            return false
+        }
+        if hasExternalTunnelDeclaration {
+            return true
+        }
+        let augmented = augmentSymbolsWithDynamicTextStrings(symbols: symbols, textStrings: textStrings)
+        return hasNetworkExtensionTunnelBinarySignals(linkedDylibs: linkedDylibs, symbols: augmented).matched
+    }
+
+    /// Extracts slice-relative byte ranges of Go & Rust read-only string/constant sections (`__rodata`, `__const`, `__noptrdata`, `__go_buildinfo`, `__gopclntab`)
+    /// so non-NUL-delimited Go `go:string.*` and Rust `&str` literals (including `ld -rename_section` builds) are accurately scanned.
+    private static func extractGoReadOnlySectionRanges(in file: MachOFile) -> [Range<Int>] {
+        let packedReadOnlySections: Set<String> = ["__rodata", "__const", "__noptrdata", "__go_buildinfo", "__gopclntab"]
+        var ranges: [Range<Int>] = []
+        for seg in file.segments {
+            for sect in seg.sections where sect.size > 0 && packedReadOnlySections.contains(sect.sectionName) {
+                if let off = Int(exactly: sect.offset),
+                   let sz = Int(exactly: sect.size),
+                   off >= 0,
+                   !off.addingReportingOverflow(sz).overflow {
+                    let end = off + sz
+                    if end <= file.sliceData.count && off < end {
+                        ranges.append(off..<end)
+                    }
+                }
+            }
+        }
+        return ranges
+    }
+
+    /// Validates that any URL/host/format prefix preceding `/clls/wloc` (`base[spanStart..<matchPos]`) is empty, a regex/format anchor (`^`, `%s`, `%@`, `%v`),
+    /// or an Apple `gs-loc` / local loopback authority (`gs-loc*.apple.com`, `127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0`) with `/clls/wloc` at the path root,
+    /// rejecting unrelated third-party URLs such as `https://blog.example.com/2026/12/clls/wloc`.
+    private static func isValidWlocEndpointPrefix(
+        base: UnsafePointer<UInt8>,
+        spanStart: Int,
+        matchPos: Int
+    ) -> Bool {
+        if spanStart == matchPos {
+            return true
+        }
+        var cur = spanStart
+        if base[cur] == 0x5E { // '^'
+            cur += 1
+            if cur == matchPos { return true }
+        }
+        let len = matchPos - cur
+        guard len > 0 && len <= 128 else { return false }
+
+        var lowerSlice = [UInt8]()
+        lowerSlice.reserveCapacity(len)
+        for p in cur..<matchPos {
+            var ch = base[p]
+            if ch >= 0x41 && ch <= 0x5A { ch &+= 0x20 }
+            lowerSlice.append(ch)
+        }
+        let prefixStr = String(decoding: lowerSlice, as: UTF8.self)
+        if prefixStr == "%s" || prefixStr == "%@" || prefixStr == "%v" || prefixStr == "%1$@" || prefixStr == "%1$s" {
+            return true
+        }
+
+        var authority = prefixStr
+        if authority.hasPrefix("https://") {
+            authority = String(authority.dropFirst(8))
+        } else if authority.hasPrefix("http://") {
+            authority = String(authority.dropFirst(7))
+        } else if authority.hasPrefix("//") {
+            authority = String(authority.dropFirst(2))
+        }
+        // Reject any extra path segment before `/clls/wloc` (e.g. `example.com/2026/12` + `/clls/wloc`)
+        guard !authority.isEmpty, !authority.contains("/") else {
+            return false
+        }
+
+        func isValidWlocPortToken(_ portPart: Substring) -> Bool {
+            guard !portPart.isEmpty else { return false }
+            if portPart.allSatisfy({ $0.isASCII && $0.isNumber }) { return true }
+            let p = String(portPart)
+            return p == "%d" || p == "%u" || p == "%i" || p == "%s" || p == "%v" || p == "%@"
+                || p == "%hu" || p == "%ld" || p == "%lu" || p == "{port}"
+        }
+
+        let hostOnly: String
+        if authority.hasPrefix("[") {
+            if let closeBracket = authority.firstIndex(of: "]") {
+                let hostPart = String(authority[...closeBracket])
+                let after = authority[authority.index(after: closeBracket)...]
+                if !after.isEmpty {
+                    guard after.hasPrefix(":"), isValidWlocPortToken(after.dropFirst()) else {
+                        return false
+                    }
+                }
+                hostOnly = hostPart
+            } else {
+                return false
+            }
+        } else if let colonIdx = authority.firstIndex(of: ":") {
+            let portPart = authority[authority.index(after: colonIdx)...]
+            guard isValidWlocPortToken(portPart) else {
+                return false
+            }
+            hostOnly = String(authority[..<colonIdx])
+        } else {
+            hostOnly = authority
+        }
+
+        let cleanHost = hostOnly.hasSuffix(".") ? String(hostOnly.dropLast()) : hostOnly
+        return cleanHost == Self.cachedLocHostALower
+            || cleanHost == Self.cachedLocHostBLower
+            || cleanHost.hasSuffix(Self.cachedDotLocHostALower)
+            || cleanHost.hasSuffix(Self.cachedDotLocHostBLower)
+            || cleanHost == "127.0.0.1"
+            || cleanHost == "localhost"
+            || cleanHost == "[::1]"
+            || cleanHost == "[::]"
+            || cleanHost == "[::ffff:127.0.0.1]"
+            || cleanHost == "0.0.0.0"
+            || cleanHost == "%s"
+            || cleanHost == "%@"
+            || cleanHost == "%v"
+            || cleanHost == "{host}"
+    }
+
+    /// Scans `rawInput` for structured `CVE-2026-114015` / `wloc-mitm` / `boringfail` weaponization strings and `/clls/wloc` / `gs-loc` endpoints,
+    /// using NEON-vectorized `memchr` first-byte search, ASCII case-insensitivity, and packed Go/Rust (`__rodata` / `__const`) + C/Swift (`__cstring`)
+    /// boundary verification while rejecting English/Chinese prose sentences, third-party URLs, and routing-exclusion rules.
+    internal static func containsStructuredLocalMitmToken(
+        in rawInput: Data,
+        goSectionRanges: [Range<Int>],
+        token: String
+    ) -> Bool {
+        guard let spec = Self.cachedLocalMitmTokenSpecs[token] else { return false }
+        let lowerNeedle = spec.lowerBytes
+        let kind = spec.kind
+        let m = lowerNeedle.count
+        guard m > 0, rawInput.count >= m else { return false }
+
+        let b0Lower = lowerNeedle[0]
+        let b0Upper: UInt8 = (b0Lower >= 0x61 && b0Lower <= 0x7A) ? (b0Lower &- 0x20) : b0Lower
+
+        let isASCIIProseLeftByte: (UInt8) -> Bool = { b in
+            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+                || b == 0x22 || b == 0x27 || b == 0x60
+                || b == 0x28 || b == 0x3C
+        }
+        let isValidUTF8CJKOrPunctTriple: (UInt8, UInt8, UInt8) -> Bool = { b0, b1, b2 in
+            guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { return false }
+            if b0 == 0xE2 { return b1 == 0x80 }
+            if b0 == 0xE3 { return b1 >= 0x80 }
+            if b0 >= 0xE4 && b0 <= 0xE9 { return true }
+            if b0 == 0xEF { return b1 >= 0xBC && b1 <= 0xBF }
+            return false
+        }
+        let isURLOrPathSpanChar: (UInt8) -> Bool = { b in
+            guard b > 0x20 && b < 0x7F else { return false }
+            return b != 0x22 && b != 0x27 && b != 0x60
+                && b != 0x28 && b != 0x29 && b != 0x3C && b != 0x3E
+                && b != 0x2C && b != 0x3B
+        }
+
+        let targetLogSuffix: [UInt8] = Array(" target".utf8)
+        let colonSlashSlash: [UInt8] = [0x3A, 0x2F, 0x2F]
+        let httpsBytes: [UInt8] = Array("https".utf8)
+        let httpBytes: [UInt8] = Array("http".utf8)
+        let postSpace: [UInt8] = Array("post ".utf8)
+        let getSpace: [UInt8] = Array("get ".utf8)
+        let httpSlash: [UInt8] = Array(" http/".utf8)
+
+        return rawInput.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            let n = raw.count
+            let limit = n - m
+
+            @inline(__always)
+            func hasLowerPrefix(_ pfx: [UInt8], at idx: Int, end: Int) -> Bool {
+                guard idx >= 0, idx + pfx.count <= end else { return false }
+                for k in 0..<pfx.count {
+                    var ch = base[idx + k]
+                    if ch >= 0x41 && ch <= 0x5A { ch &+= 0x20 }
+                    if ch != pfx[k] { return false }
+                }
+                return true
+            }
+
+            @inline(__always)
+            func isProseLeftEndingAt(_ idx: Int, floorBound: Int) -> Bool {
+                guard idx >= floorBound else { return false }
+                let b = base[idx]
+                if isASCIIProseLeftByte(b) { return true }
+                if idx >= floorBound + 2 && isValidUTF8CJKOrPunctTriple(base[idx - 2], base[idx - 1], b) {
+                    return true
+                }
+                return false
+            }
+
+            func isProseRightAt(_ idx: Int, limitEnd: Int) -> Bool {
+                guard idx < limitEnd else { return false }
+                let b = base[idx]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+                    || b == 0x22 || b == 0x27 || b == 0x60
+                    || b == 0x29 || b == 0x3E || b == 0x2C || b == 0x3B || b == 0x21 {
+                    return true
+                }
+                if idx + 2 < limitEnd && isValidUTF8CJKOrPunctTriple(b, base[idx + 1], base[idx + 2]) {
+                    return true
+                }
+                if b == 0x3F && kind != .locPath { // '?' is prose punctuation except `/clls/wloc?...`
+                    return true
+                }
+                if b == 0x2E { // '.' is prose sentence end unless `.dylib`/`.a`/`.py` extension follows `libOrModule`
+                    if kind != .libOrModule {
+                        return true
+                    }
+                    if idx + 1 >= limitEnd || base[idx + 1] == 0x00 || isProseLeftEndingAt(idx + 1, floorBound: idx + 1) {
+                        return true
+                    }
+                }
+                return false
+            }
+
+            var pos = 0
+            searchLoop: while pos <= limit {
+                let searchLen = limit - pos + 1
+                let ptrLower = memchr(base.advanced(by: pos), Int32(b0Lower), searchLen)
+                let nextOff: Int
+                if b0Upper != b0Lower {
+                    let ptrUpper = memchr(base.advanced(by: pos), Int32(b0Upper), searchLen)
+                    if let pL = ptrLower, let pU = ptrUpper {
+                        let oL = base.distance(to: pL.assumingMemoryBound(to: UInt8.self))
+                        let oU = base.distance(to: pU.assumingMemoryBound(to: UInt8.self))
+                        nextOff = min(oL, oU)
+                    } else if let pL = ptrLower {
+                        nextOff = base.distance(to: pL.assumingMemoryBound(to: UInt8.self))
+                    } else if let pU = ptrUpper {
+                        nextOff = base.distance(to: pU.assumingMemoryBound(to: UInt8.self))
+                    } else {
+                        return false
+                    }
+                } else if let pL = ptrLower {
+                    nextOff = base.distance(to: pL.assumingMemoryBound(to: UInt8.self))
+                } else {
+                    return false
+                }
+                pos = nextOff
+
+                var hit = true
+                for k in 1..<m {
+                    var ch = base[pos + k]
+                    if ch >= 0x41 && ch <= 0x5A { ch &+= 0x20 }
+                    if ch != lowerNeedle[k] {
+                        hit = false
+                        break
+                    }
+                }
+
+                if hit {
+                    if let goSect = goSectionRanges.first(where: { pos >= $0.lowerBound && pos + m <= $0.upperBound }) {
+                        // Packed Go (`__rodata` / `__noptrdata`) or Rust / `ld` (`__const`) section:
+                        if kind == .locHost && pos > goSect.lowerBound {
+                            let prev = base[pos - 1]
+                            if prev == 0x2D || prev == 0x21 || prev == 0x2C || prev == 0x2E {
+                                pos += 1
+                                continue searchLoop
+                            }
+                        }
+
+                        // Expand across contiguous non-whitespace URL/path characters (`urlLo..<urlHi`) to detect prose-wrapped URLs/paths
+                        // (e.g. `"intercepts https://gs-loc.apple.com/clls/wloc on iOS"` or `"Analysis of huami1314/libwloc_mitm in Go."`)
+                        // as well as standalone third-party URLs (`"https://blog.example.com/2026/12/clls/wloc"`),
+                        // while preserving packed adjacent Go/Rust string literals (`"Keep-Alive/clls/wloc?http/1.1"`).
+                        var urlLo = pos
+                        let urlBackFloor = max(goSect.lowerBound, pos - 256)
+                        while urlLo > urlBackFloor && isURLOrPathSpanChar(base[urlLo - 1]) {
+                            urlLo -= 1
+                        }
+                        var urlHi = pos + m
+                        let urlFwdCeil = min(goSect.upperBound, pos + m + 256)
+                        let shouldAdvanceUrlHi: Bool = {
+                            guard urlHi < urlFwdCeil else { return false }
+                            if kind == .locPath {
+                                let nb = base[urlHi]
+                                return nb == 0x3F || nb == 0x2F || nb == 0x23 || nb == 0x2E
+                            }
+                            return true
+                        }()
+                        if shouldAdvanceUrlHi {
+                            while urlHi < urlFwdCeil && isURLOrPathSpanChar(base[urlHi]) {
+                                urlHi += 1
+                            }
+                        }
+
+                        if kind == .locPath && urlLo < pos {
+                            // 1. If `urlLo..<pos` contains an explicit `http://` or `https://` URL scheme, enforce Apple `gs-loc` / loopback authority
+                            var schemeCheck = pos - 3
+                            var foundHTTPURLScheme = false
+                            var rejectedPrefix = false
+                            while schemeCheck >= urlLo {
+                                if hasLowerPrefix(colonSlashSlash, at: schemeCheck, end: pos) {
+                                    let s5 = schemeCheck - 5
+                                    let s4 = schemeCheck - 4
+                                    if s5 >= urlLo && hasLowerPrefix(httpsBytes, at: s5, end: schemeCheck) {
+                                        foundHTTPURLScheme = true
+                                        if !isValidWlocEndpointPrefix(base: base, spanStart: s5, matchPos: pos) {
+                                            rejectedPrefix = true
+                                        }
+                                        break
+                                    } else if s4 >= urlLo && hasLowerPrefix(httpBytes, at: s4, end: schemeCheck) {
+                                        foundHTTPURLScheme = true
+                                        if !isValidWlocEndpointPrefix(base: base, spanStart: s4, matchPos: pos) {
+                                            rejectedPrefix = true
+                                        }
+                                        break
+                                    }
+                                }
+                                schemeCheck -= 1
+                            }
+                            if rejectedPrefix {
+                                pos += 1
+                                continue searchLoop
+                            }
+                            if !foundHTTPURLScheme {
+                                if pos >= urlLo + 2 && base[urlLo] == 0x2F && base[urlLo + 1] == 0x2F {
+                                    // Protocol-relative `//host/.../clls/wloc`
+                                    if !isValidWlocEndpointPrefix(base: base, spanStart: urlLo, matchPos: pos) {
+                                        pos += 1
+                                        continue searchLoop
+                                    }
+                                } else {
+                                    // Reject standalone multi-segment relative or rooted subpaths (`"docs/2026/clls/wloc"`, `"/docs/2026/clls/wloc"`)
+                                    // when `urlLo..<pos` contains `'/'`, while allowing slash-free adjacent packed literals
+                                    // (`"Keep-Alive/clls/wloc"`, `"Header/clls/wloc"`, `"core::result::Result/CLLS/WLOC"`).
+                                    var hasAnySlashBeforeMatch = false
+                                    for p in urlLo..<pos where base[p] == 0x2F {
+                                        hasAnySlashBeforeMatch = true
+                                        break
+                                    }
+                                    if hasAnySlashBeforeMatch {
+                                        let cleanStart = (urlLo == goSect.lowerBound)
+                                            || base[urlLo - 1] == 0x00
+                                            || isProseLeftEndingAt(urlLo - 1, floorBound: goSect.lowerBound)
+                                        let cleanEnd = (urlHi == goSect.upperBound)
+                                            || base[urlHi] == 0x00
+                                            || isProseRightAt(urlHi, limitEnd: goSect.upperBound)
+                                        if cleanStart && cleanEnd {
+                                            pos += 1
+                                            continue searchLoop
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let atDirectStart = (pos == goSect.lowerBound)
+                            || base[pos - 1] == 0x00
+                            || base[pos - 1] == 0x0A
+                            || base[pos - 1] == 0x0D
+                        let directPrevProse = (pos > goSect.lowerBound) && isProseLeftEndingAt(pos - 1, floorBound: goSect.lowerBound)
+                        let directNextProse = isProseRightAt(pos + m, limitEnd: goSect.upperBound)
+                        let directAtEndOrNul = (pos + m == goSect.upperBound) || base[pos + m] == 0x00
+
+                        let spanPrevProse = (urlLo > goSect.lowerBound) && isProseLeftEndingAt(urlLo - 1, floorBound: goSect.lowerBound)
+                        let spanNextProse = isProseRightAt(urlHi, limitEnd: goSect.upperBound)
+                            || (urlHi > pos + m && base[urlHi - 1] == 0x2E && (urlHi == goSect.upperBound || base[urlHi] == 0x00 || isProseRightAt(urlHi, limitEnd: goSect.upperBound)))
+                        let spanStartsWithURLScheme = hasLowerPrefix(httpsBytes, at: urlLo, end: pos) && hasLowerPrefix(colonSlashSlash, at: urlLo + 5, end: pos)
+                            || (hasLowerPrefix(httpBytes, at: urlLo, end: pos) && hasLowerPrefix(colonSlashSlash, at: urlLo + 4, end: pos))
+                            || (pos >= urlLo + 2 && base[urlLo] == 0x2F && base[urlLo + 1] == 0x2F)
+                        let isProseWrappedURL = (kind == .locPath || kind == .locHost)
+                            && urlLo < pos
+                            && spanStartsWithURLScheme
+                            && spanPrevProse
+                            && spanNextProse
+                        let isProseWrappedBareLocPath = (kind == .locPath)
+                            && urlLo == pos
+                            && urlHi > pos + m
+                            && directPrevProse
+                            && spanNextProse
+                        let isProseWrappedPathSlug = (kind == .libOrModule)
+                            && pos > goSect.lowerBound
+                            && base[pos - 1] == 0x2F
+                            && spanPrevProse
+                            && (directNextProse || spanNextProse)
+
+                        if kind == .logTag {
+                            let hasTargetFollow = hasLowerPrefix(targetLogSuffix, at: pos + m, end: goSect.upperBound)
+                            let hasColonNonSpaceFollow = (pos + m < goSect.upperBound && base[pos + m] == 0x3A)
+                                && (pos + m + 1 >= goSect.upperBound || base[pos + m + 1] != 0x20)
+                            if hasTargetFollow || (!directPrevProse && (hasColonNonSpaceFollow || directAtEndOrNul || !directNextProse)) {
+                                return true
+                            }
+                        } else if atDirectStart && directNextProse {
+                            // Reject prose starting at offset 0 / newline / NUL (`"first certificate field is not TBSCertificate is..."`)
+                        } else if directPrevProse && (directNextProse || directAtEndOrNul) {
+                            // Reject mid-sentence or sentence-final prose (`"Advisory: MLoc uses --boringfail\0"`, `"support --boringfail?"`)
+                        } else if isProseWrappedURL || isProseWrappedBareLocPath || isProseWrappedPathSlug {
+                            // Reject prose-embedded URLs, query-string paths, or slash-slugs
+                        } else {
+                            return true
+                        }
+                    } else {
+                        // Standard NUL-delimited C / Swift / ObjC `__TEXT,__cstring` literal:
+                        var lo = pos
+                        var hi = pos + m
+                        var boundedOK = true
+                        while lo > 0 && base[lo - 1] != 0x00 {
+                            lo -= 1
+                            if pos - lo > 512 {
+                                boundedOK = false
+                                break
+                            }
+                        }
+                        if boundedOK {
+                            while hi < n && base[hi] != 0x00 {
+                                if hi - lo >= 512 {
+                                    boundedOK = false
+                                    break
+                                }
+                                hi += 1
+                            }
+                        }
+                        if !boundedOK {
+                            // Fast-skip past oversized NUL-less non-Go span (prevents O(N * 512) work on 32 MB NUL-less blobs)
+                            let remAfterPos = n - (pos + 1)
+                            let nextNulOffset: Int = {
+                                guard remAfterPos > 0, let nulPtr = memchr(base.advanced(by: pos + 1), 0, remAfterPos) else {
+                                    return n
+                                }
+                                return base.distance(to: nulPtr.assumingMemoryBound(to: UInt8.self))
+                            }()
+                            let nextGoStart = goSectionRanges
+                                .filter { $0.lowerBound > pos }
+                                .map(\.lowerBound)
+                                .min() ?? n
+                            let jumpTo = min(nextNulOffset, nextGoStart)
+                            if jumpTo > pos + 1 {
+                                pos = jumpTo
+                                continue
+                            }
+                        } else {
+                            var isCleanASCII = true
+                            var hasAnySpace = false
+                            for p in lo..<hi {
+                                let b = base[p]
+                                if (b < 0x20 && b != 0x0D && b != 0x0A) || b >= 0x7F {
+                                    isCleanASCII = false
+                                    break
+                                }
+                                if b == 0x20 || b == 0x0D || b == 0x0A {
+                                    hasAnySpace = true
+                                }
+                            }
+                            if isCleanASCII {
+                                if kind == .exactPhrase {
+                                    if lo == pos && hi == pos + m {
+                                        return true
+                                    }
+                                } else if kind == .logTag {
+                                    let hasColonNonSpace = (pos + m < hi && base[pos + m] == 0x3A)
+                                        && (pos + m + 1 >= hi || base[pos + m + 1] != 0x20)
+                                    if lo == pos && (
+                                        hi == pos + m
+                                        || hasColonNonSpace
+                                        || hasLowerPrefix(targetLogSuffix, at: pos + m, end: hi)
+                                    ) {
+                                        return true
+                                    }
+                                } else if kind == .locPath && hasAnySpace && (hi - lo) <= 260 {
+                                    // Raw HTTP request buffer (`"POST /clls/wloc HTTP/1.1\r\n..."` or `"POST /clls/wloc"`)
+                                    let isPostOrGet = (pos == lo + 5 && hasLowerPrefix(postSpace, at: lo, end: pos))
+                                        || (pos == lo + 4 && hasLowerPrefix(getSpace, at: lo, end: pos))
+                                    if isPostOrGet {
+                                        let after = pos + m
+                                        let rightHTTP = (after == hi)
+                                            || base[after] == 0x3F
+                                            || base[after] == 0x23
+                                            || base[after] == 0x0D
+                                            || base[after] == 0x0A
+                                            || hasLowerPrefix(httpSlash, at: after, end: hi)
+                                        if rightHTTP { return true }
+                                    }
+                                } else if !hasAnySpace && (hi - lo) <= 260 {
+                                    if kind == .flagOpt {
+                                        let leftOK = (pos == lo) || base[pos - 1] == 0x3D || base[pos - 1] == 0x3A
+                                        let rightOK = (pos + m == hi) || base[pos + m] == 0x3D
+                                        if leftOK && rightOK { return true }
+                                    } else if kind == .libOrModule {
+                                        let leftOK = (pos == lo) || base[pos - 1] == 0x2F || base[pos - 1] == 0x3D || base[pos - 1] == 0x3A
+                                        let rightOK = (pos + m == hi) || base[pos + m] == 0x2E || base[pos + m] == 0x2F
+                                        if leftOK && rightOK { return true }
+                                    } else if kind == .locPath {
+                                        let leftOK = isValidWlocEndpointPrefix(base: base, spanStart: lo, matchPos: pos)
+                                        let rightOK = (pos + m == hi)
+                                            || base[pos + m] == 0x3F
+                                            || base[pos + m] == 0x2F
+                                            || base[pos + m] == 0x23
+                                            || base[pos + m] == 0x24
+                                        if leftOK && rightOK { return true }
+                                    } else if kind == .locHost {
+                                        let leftOK = (pos == lo)
+                                            || (pos == lo + 2 && base[lo] == 0x2F && base[lo + 1] == 0x2F)
+                                            || (pos >= lo + 3 && hasLowerPrefix(colonSlashSlash, at: pos - 3, end: pos))
+                                        let rightOK = (pos + m == hi) || base[pos + m] == 0x2F || base[pos + m] == 0x3A
+                                        if leftOK && rightOK { return true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                pos += 1
+            }
+            return false
+        }
     }
 
     /// Matches a linked dylib or framework path against `frameworkPattern` on normalized `/` path-component boundaries,

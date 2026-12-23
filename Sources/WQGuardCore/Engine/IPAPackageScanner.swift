@@ -1830,7 +1830,8 @@ public final class IPAPackageScanner: @unchecked Sendable {
                     || path.hasPrefix("frameworks/") || path.hasPrefix("contents/") || path.hasPrefix("versions/")
                     || path.hasPrefix("_codesignature/") || path.hasPrefix("sc_info/")
                     || path.contains("/plugins/") || path.contains("/extensions/") || path.contains("/frameworks/")
-                    || path.contains(".appex") || path.contains(".xpc") || path.contains(".framework") || path.contains(".app")
+                    || path.contains(".appex") || path.contains(".xpc") || path.contains(".systemextension")
+                    || path.contains(".framework") || path.contains(".app")
                     || path.hasSuffix(".dylib") || path.hasSuffix("info.plist") || path.hasSuffix("coderesources")
                     || path.hasSuffix("embedded.mobileprovision") {
                     return true
@@ -1849,12 +1850,12 @@ public final class IPAPackageScanner: @unchecked Sendable {
             }
             if lowerRel.contains("_codesignature/") || lowerRel.contains("sc_info/")
                 || lowerRel.contains("storekit/") || lowerRel.contains("_masreceipt/")
-                || lowerRel.contains(".appex/") || lowerRel.contains(".xpc/")
+                || lowerRel.contains(".appex/") || lowerRel.contains(".xpc/") || lowerRel.contains(".systemextension/")
                 || lowerRel.contains(".framework/") || lowerRel.contains(".app/")
                 || lowerRel.contains("macos/") {
                 return true
             }
-            if ext.isEmpty || ext == "plist" || ext == "dylib" || ext == "appex" || ext == "xpc"
+            if ext.isEmpty || ext == "plist" || ext == "dylib" || ext == "appex" || ext == "xpc" || ext == "systemextension"
                 || ext == "framework" || ext == "app" || ext == "sinf" || ext == "supp"
                 || ext == "supf" || ext == "mobileprovision" {
                 return true
@@ -2426,7 +2427,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
             // 1. Parse Info.plist
             let infoPlistURL = bundleURL.appendingPathComponent("Info.plist")
             guard let plistData = try? Self.readBoundedRegularFileDirectNoFollow(at: infoPlistURL, maxBytes: 8 * 1024 * 1024),
-                  let infoDict = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] else {
+                  var infoDict = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] else {
                 throw IPAPackageScannerError.invalidInfoPlist(WQLocale.pick(
                     en: "Missing or unparseable Info.plist",
                     zh: "找不到或无法解析 Info.plist"
@@ -2447,6 +2448,13 @@ public final class IPAPackageScanner: @unchecked Sendable {
             
             let mainExecData = try Self.readBoundedRegularFileDirectNoFollow(at: mainExecURL)
             let mainSlices = try MachOParser.shared.parseAllSlices(data: mainExecData)
+            for slice in MachOParser.selectAuditSlices(from: mainSlices) {
+                if let sPlist = slice.embeddedInfoPlist, !sPlist.isEmpty {
+                    for (k, v) in sPlist where infoDict[k] == nil {
+                        infoDict[k] = v
+                    }
+                }
+            }
             let mainDetails = machoScanner.parseMachO(
                 files: mainSlices,
                 rawData: mainExecData,
@@ -2592,11 +2600,11 @@ public final class IPAPackageScanner: @unchecked Sendable {
             let mainInspectable = !mainDetails.isFairPlayEncrypted || mainDetails.hasUnencryptedSegments || codeSigTrust.isDisqualifiedFromAppStore || mainHasMissingCS
             let mainSymbolsInspectable = mainInspectable || codeSigTrust != .appleAppStoreVerified
             var unencryptedSymbols: Set<String> = mainSymbolsInspectable ? Set(mainDetails.symbols) : []
-            var unencryptedTextStrings: Set<String> = mainInspectable ? Set(mainDetails.textStrings) : []
-            var hasUnencryptedBinary = mainInspectable
+            var unencryptedTextStrings: Set<String> = mainSymbolsInspectable ? Set(mainDetails.textStrings) : []
+            var hasUnencryptedBinary = mainInspectable || (mainSymbolsInspectable && !mainDetails.textStrings.isEmpty)
             var appLinkedDylibs: Set<String> = Set(mainDetails.linkedDylibs)
             var appUnencryptedSymbols: Set<String> = mainSymbolsInspectable ? Set(mainDetails.symbols) : []
-            var appHasUnencryptedBinary = mainInspectable
+            var appHasUnencryptedBinary = mainInspectable || (mainSymbolsInspectable && !mainDetails.textStrings.isEmpty)
             var dynamicLoadingFound = false
             var pathEnumerationFound = false
             var escapingSymlinks: [String] = archiveEscapingSymlinks
@@ -2678,7 +2686,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 )
             }
             if (channelResult.channel == .appStore || channelResult.channel == .testFlight)
-                && (bundleSigTrust.isDisqualifiedFromAppStore || embeddedHasMissingCS) {
+                && (bundleSigTrust != .appleAppStoreVerified || embeddedHasMissingCS) {
                 let downgradeTrust: CodeSignatureTrustDisposition = bundleSigTrust.isDisqualifiedFromAppStore
                     ? bundleSigTrust
                     : .adHocOrUnsigned
@@ -2818,7 +2826,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                     }
                 }
                 if (channelResult.channel == .appStore || channelResult.channel == .testFlight)
-                    && (fwSigTrust.isDisqualifiedFromAppStore || fwHasMissingCS) {
+                    && (fwSigTrust != .appleAppStoreVerified || fwHasMissingCS) {
                     let downgradeTrust: CodeSignatureTrustDisposition = fwSigTrust.isDisqualifiedFromAppStore
                         ? fwSigTrust
                         : .adHocOrUnsigned
@@ -2906,6 +2914,11 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 } else if fwSigTrust != .appleAppStoreVerified {
                     unencryptedSymbols.formUnion(fwDetails.symbols)
                     appUnencryptedSymbols.formUnion(fwDetails.symbols)
+                    unencryptedTextStrings.formUnion(fwDetails.textStrings)
+                    if !fwDetails.textStrings.isEmpty {
+                        hasUnencryptedBinary = true
+                        appHasUnencryptedBinary = true
+                    }
                 }
                 if fwFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
                 if fwFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
@@ -3973,7 +3986,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                             }
                             continue
                         }
-                        if ext == "appex" || ext == "xpc" || ext == "app" {
+                        if ext == "appex" || ext == "xpc" || ext == "systemextension" || ext == "app" {
                             let key = Self.lexicalStandardizedPath(childLogical.path)
                             if seenLogicalPaths.insert(key).inserted {
                                 found.append(childLogical)
@@ -3982,7 +3995,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                         walk(logicalDir: childLogical, physicalDir: resolved, ancestorInodes: nextAncestors, depth: depth + 1)
                     }
                 } else if mode == S_IFDIR {
-                    if ext == "appex" || ext == "xpc" || ext == "app" {
+                    if ext == "appex" || ext == "xpc" || ext == "systemextension" || ext == "app" {
                         let key = Self.lexicalStandardizedPath(childLogical.path)
                         if seenLogicalPaths.insert(key).inserted {
                             found.append(childLogical)
@@ -4549,6 +4562,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
         var plugDistinctEntBundleIds: [String] = []
         var plugLinkedDylibs: Set<String> = []
         var plugUnencryptedSymbols: Set<String> = []
+        var plugUnencryptedTextStrings: Set<String> = []
         var plugHasUnencryptedBinary = false
         var plugPrimaryFairPlayClean = false
         var plugAggregateSigTrust: CodeSignatureTrustDisposition = .appleAppStoreVerified
@@ -4681,7 +4695,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                         }
                     }
                     if (effectiveExtChannel == .appStore || effectiveExtChannel == .testFlight)
-                        && (plugSigTrust.isDisqualifiedFromAppStore || plugHasMissingCS) {
+                        && (plugSigTrust != .appleAppStoreVerified || plugHasMissingCS) {
                         effectiveExtChannel = .developerSideloaded
                     }
                     let plugIdRes = resolveDistinctEntitlementIdentities(
@@ -4691,6 +4705,16 @@ public final class IPAPackageScanner: @unchecked Sendable {
                     )
                     plugDistinctEntBundleIds = plugIdRes.distinctBundleIds
                     for s in MachOParser.selectAuditSlices(from: plugSlices) {
+                        if let embPlist = s.embeddedInfoPlist, !embPlist.isEmpty {
+                            if var merged = pDict {
+                                for (k, v) in embPlist where merged[k] == nil {
+                                    merged[k] = v
+                                }
+                                pDict = merged
+                            } else {
+                                pDict = embPlist
+                            }
+                        }
                         let (_, sg) = CSBlobParser.shared.extractAppGroups(fromSlice: s)
                         for g in sg where !plugGroups.contains(g) { plugGroups.append(g) }
                         let sEnts = CSBlobParser.shared.parseMergedEntitlements(fromSlice: s)
@@ -4750,9 +4774,16 @@ public final class IPAPackageScanner: @unchecked Sendable {
                         unencryptedSymbols.formUnion(plugDetails.symbols)
                         plugUnencryptedSymbols.formUnion(plugDetails.symbols)
                         unencryptedTextStrings.formUnion(plugDetails.textStrings)
+                        plugUnencryptedTextStrings.formUnion(plugDetails.textStrings)
                     } else if plugSigTrust != .appleAppStoreVerified {
                         unencryptedSymbols.formUnion(plugDetails.symbols)
                         plugUnencryptedSymbols.formUnion(plugDetails.symbols)
+                        unencryptedTextStrings.formUnion(plugDetails.textStrings)
+                        plugUnencryptedTextStrings.formUnion(plugDetails.textStrings)
+                        if !plugDetails.textStrings.isEmpty {
+                            hasUnencryptedBinary = true
+                            plugHasUnencryptedBinary = true
+                        }
                     }
                     if plugFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
                     if plugFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
@@ -4831,6 +4862,16 @@ public final class IPAPackageScanner: @unchecked Sendable {
             var subGroups = plugGating.appGroups
             var subOwnEnts: [String: Any] = [:]
             for s in MachOParser.selectAuditSlices(from: subSlices) {
+                if let embPlist = s.embeddedInfoPlist, !embPlist.isEmpty {
+                    if var merged = pDict {
+                        for (k, v) in embPlist where merged[k] == nil {
+                            merged[k] = v
+                        }
+                        pDict = merged
+                    } else {
+                        pDict = embPlist
+                    }
+                }
                 let (_, sg) = CSBlobParser.shared.extractAppGroups(fromSlice: s)
                 for g in sg where !subGroups.contains(g) { subGroups.append(g) }
                 for g in sg where !combinedAppGroups.contains(g) { combinedAppGroups.append(g) }
@@ -4993,7 +5034,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 }
             }
             if (effectiveExtChannel == .appStore || effectiveExtChannel == .testFlight)
-                && (subSigTrust.isDisqualifiedFromAppStore || subHasMissingCS) {
+                && (subSigTrust != .appleAppStoreVerified || subHasMissingCS) {
                 effectiveExtChannel = .developerSideloaded
             }
             let subDetails = machoScanner.parseMachO(
@@ -5031,15 +5072,29 @@ public final class IPAPackageScanner: @unchecked Sendable {
                 unencryptedSymbols.formUnion(subDetails.symbols)
                 plugUnencryptedSymbols.formUnion(subDetails.symbols)
                 unencryptedTextStrings.formUnion(subDetails.textStrings)
+                plugUnencryptedTextStrings.formUnion(subDetails.textStrings)
             } else if subSigTrust != .appleAppStoreVerified {
                 unencryptedSymbols.formUnion(subDetails.symbols)
                 plugUnencryptedSymbols.formUnion(subDetails.symbols)
+                unencryptedTextStrings.formUnion(subDetails.textStrings)
+                plugUnencryptedTextStrings.formUnion(subDetails.textStrings)
+                if !subDetails.textStrings.isEmpty {
+                    hasUnencryptedBinary = true
+                    plugHasUnencryptedBinary = true
+                }
             }
             if subFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
             if subFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
         }
 
-        if let validDict = pDict {
+        if pDict != nil || plugSawAnyBinary {
+            let validDict = pDict ?? [:]
+            let effectivePlugBgModes = plugBgModes.isEmpty
+                ? extractFlexibleStringList(validDict["UIBackgroundModes"])
+                : plugBgModes
+            let refreshedRawBid = (validDict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveHasExplicitBid = hasExplicitPlugPlistBid || (refreshedRawBid != nil && !refreshedRawBid!.isEmpty)
+            let effectivePlugBid = hasExplicitPlugPlistBid ? plugBundleId : ((refreshedRawBid?.isEmpty == false ? refreshedRawBid : nil) ?? plugBundleId)
             let effectivePlugTrust = plugSawAnyBinary ? plugAggregateSigTrust : bundleCodeSignatureTrust
             let isPlugVerifiedAppStore = (effectivePlugTrust == .appleAppStoreVerified
                 && !plugAnyMissingCS
@@ -5048,7 +5103,7 @@ public final class IPAPackageScanner: @unchecked Sendable {
             // Evaluate background clipboard snooping across ALL symbols inside this embedded extension/AppClip (primary + sibling Frameworks/*)
             if (plugHasUnencryptedBinary || !isPlugVerifiedAppStore),
                let extClip = ExpandedThreatCatalog.evaluateClipboardSnooping(
-                   backgroundModes: plugBgModes,
+                   backgroundModes: effectivePlugBgModes,
                    symbols: Array(plugUnencryptedSymbols),
                    cryptid: 0
                ) {
@@ -5069,8 +5124,8 @@ public final class IPAPackageScanner: @unchecked Sendable {
                     ? .developerSideloaded
                     : effectiveExtChannel
                 var candidatePlugBids: [String] = []
-                if hasExplicitPlugPlistBid {
-                    candidatePlugBids.append(plugBundleId)
+                if effectiveHasExplicitBid {
+                    candidatePlugBids.append(effectivePlugBid)
                 }
                 for entBid in plugDistinctEntBundleIds where !candidatePlugBids.contains(where: { $0.caseInsensitiveCompare(entBid) == .orderedSame }) {
                     candidatePlugBids.append(entBid)
@@ -5114,6 +5169,21 @@ public final class IPAPackageScanner: @unchecked Sendable {
             appendAppexAccessorySetupIndicators(
                 linkedDylibs: plugLinkedDylibs,
                 unencryptedSymbols: plugUnencryptedSymbols,
+                hasUnencryptedBinary: plugHasUnencryptedBinary,
+                fallbackCryptid: fallbackCryptid,
+                infoPlist: validDict,
+                entitlements: plugEntitlementsDict,
+                installChannel: effectiveExtChannel,
+                codeSignatureTrust: effectivePlugTrust,
+                hasMissingCodeSignature: plugAnyMissingCS,
+                relPath: primaryRel,
+                allIndicators: &allIndicators,
+                allMatchedSymbols: &allMatchedSymbols
+            )
+            appendAppexNetworkExtensionIndicators(
+                linkedDylibs: plugLinkedDylibs,
+                unencryptedSymbols: plugUnencryptedSymbols,
+                unencryptedTextStrings: plugUnencryptedTextStrings,
                 hasUnencryptedBinary: plugHasUnencryptedBinary,
                 fallbackCryptid: fallbackCryptid,
                 infoPlist: validDict,
@@ -5182,6 +5252,52 @@ public final class IPAPackageScanner: @unchecked Sendable {
             )
             allIndicators.append(annotated)
             allMatchedSymbols.insert(annotated.signature)
+        }
+    }
+
+    internal static func appendAppexNetworkExtensionIndicators(
+        linkedDylibs: Set<String>,
+        unencryptedSymbols: Set<String>,
+        unencryptedTextStrings: Set<String>,
+        hasUnencryptedBinary: Bool,
+        fallbackCryptid: UInt32,
+        infoPlist: [String: Any],
+        entitlements: [String: Any],
+        installChannel: InstallChannel,
+        codeSignatureTrust: CodeSignatureTrustDisposition = .appleAppStoreVerified,
+        hasMissingCodeSignature: Bool = false,
+        relPath: String,
+        allIndicators: inout [ThreatIndicator],
+        allMatchedSymbols: inout Set<String>
+    ) {
+        let effectiveChannel: InstallChannel = ((hasUnencryptedBinary || hasMissingCodeSignature || codeSignatureTrust.isDisqualifiedFromAppStore) && (installChannel == .appStore || installChannel == .testFlight))
+            ? .developerSideloaded
+            : installChannel
+        let appexNetExtInds = ExpandedThreatCatalog.evaluateNetworkExtensionAndLocalMITM(
+            linkedDylibs: Array(linkedDylibs),
+            symbols: Array(unencryptedSymbols),
+            textStrings: Array(unencryptedTextStrings),
+            infoPlist: infoPlist,
+            entitlements: entitlements,
+            installChannel: effectiveChannel,
+            cryptid: (hasUnencryptedBinary || hasMissingCodeSignature) ? 0 : fallbackCryptid,
+            codeSignatureTrust: codeSignatureTrust,
+            hasMissingCodeSignature: hasMissingCodeSignature
+        )
+        let existingKeys = Set(allIndicators.map { "\($0.signature)\u{0}\($0.location)" })
+        for netInd in appexNetExtInds {
+            let annotatedLoc = "\(relPath): \(netInd.location)"
+            let key = "\(netInd.signature)\u{0}\(annotatedLoc)"
+            allMatchedSymbols.insert(netInd.signature)
+            if !existingKeys.contains(key) {
+                allIndicators.append(ThreatIndicator(
+                    signature: netInd.signature,
+                    description: "\(netInd.description) [\(relPath)]",
+                    category: netInd.category,
+                    location: annotatedLoc,
+                    severity: netInd.severity
+                ))
+            }
         }
     }
 
@@ -5309,6 +5425,25 @@ public final class IPAPackageScanner: @unchecked Sendable {
             cryptid: effectiveAccessoryCryptid,
             codeSignatureTrust: codeSignatureTrust,
             hasMissingCodeSignature: anyMissingCS
+        ))
+        let hasEmbeddedTunnelAppex = allIndicators.contains {
+            $0.signature == "NetworkExtension:SideloadedTunnel"
+                || $0.signature == SignatureCatalog.localTunnelMitmTupleRule.pattern
+        }
+        let effectiveNetExtCryptid: UInt32 = (hasUnencryptedBinary || anyMissingCS || effectiveAccessoryChannel.isSideloadedOrEnterprise)
+            ? 0
+            : mainCryptid
+        expandedIndicators.append(contentsOf: ExpandedThreatCatalog.evaluateNetworkExtensionAndLocalMITM(
+            linkedDylibs: (hasUnencryptedBinary || effectiveAccessoryChannel != .appStore || unverifiedAppStoreSig) ? dylibList : [],
+            symbols: (hasUnencryptedBinary || unverifiedAppStoreSig) ? symbolList : [],
+            textStrings: (hasUnencryptedBinary || unverifiedAppStoreSig) ? textStringList : [],
+            infoPlist: infoDict,
+            entitlements: entitlementsDict,
+            installChannel: effectiveAccessoryChannel,
+            cryptid: effectiveNetExtCryptid,
+            codeSignatureTrust: codeSignatureTrust,
+            hasMissingCodeSignature: anyMissingCS,
+            hasEmbeddedTunnelExtension: hasEmbeddedTunnelAppex
         ))
 
         let preExistingSignatures = Set(allIndicators.map(\.signature))

@@ -1,6 +1,6 @@
 # WQGuard Technical Architecture, Exploit Deep Dive & Reference Manual
 
-> **Document Version**: 1.4.1  
+> **Document Version**: 1.4.2  
 > **Target Systems**: iOS 26.2+ / iOS 27.x, macOS Darwin 24.x+ (Host Tooling)  
 > **Security Baseline**: 100% Read-Only Inspection, Zero-Modification & Strict Zero-Trust Sideload Policy  
 > **Classification**: Technical Architecture, Vulnerability Anatomy & Threat Catalog  
@@ -24,7 +24,7 @@
    - [2.5 Detection of Unauthorized Bundle Registrations & Container Hijacking](#25-detection-of-unauthorized-bundle-registrations--container-hijacking)
 3. [Complete Threat Indicator Reference Catalog](#3-complete-threat-indicator-reference-catalog)
    - [3.1 Core Container Manager Indicators (CM-01 through CM-07)](#31-core-container-manager-indicators-cm-01-through-cm-07)
-   - [3.2 Expanded Threat Signatures (EXP-01 through EXP-15)](#32-expanded-threat-signatures-exp-01-through-exp-15)
+   - [3.2 Expanded Threat Signatures (EXP-01 through EXP-17)](#32-expanded-threat-signatures-exp-01-through-exp-17)
    - [3.3 Comprehensive Threat Signature Matrix](#33-comprehensive-threat-signature-matrix)
 4. [Firmware CVE Exposure Radar & Non-Upgrade Posture Mitigations](#4-firmware-cve-exposure-radar--non-upgrade-posture-mitigations)
    - [4.1 2026 Firmware CVE Exposure Radar Matrix](#41-2026-firmware-cve-exposure-radar-matrix)
@@ -447,7 +447,7 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 
 ---
 
-### 3.2 Expanded Threat Signatures (EXP-01 through EXP-15)
+### 3.2 Expanded Threat Signatures (EXP-01 through EXP-17)
 
 #### `EXP-01`: Private Apple Photos Framework Linkage
 - **Identifier**: `EXP-01:PhotosFramework`
@@ -575,6 +575,22 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 - **Exploit Path**: Exploits a missing `allowFileBookmarksAccess` authorization check in `siriactionsd` chained with `PhotosFileProvider` path traversal and `FileProvider.LocalStorage` `fid=<inode>` resolution (`0day:hotd0g`, unpatched through iOS 27.3.1+ and requiring zero App Groups) to mint read-write Seatbelt tokens for other apps' data containers, `Media`, and `Library`.
 - **Remediation**: Block installation and uninstall immediately; reboot the device to revoke active kernel sandbox extension tokens.
 
+#### `EXP-16`: On-Device `CVE-2026-114015` Malformed-Leaf Local Tunnel TLS MITM & Private NECP Entitlements
+- **Identifier**: `CVE-2026-114015:LocalTunnelMITMHijack` / `CVE-2026-114015:MalformedTBSCertificateLeaf` / `CVE-2026-114015:wloc-mitm` / `CVE-2026-114015:libwloc_mitm` / `CVE-2026-114015:wloc_mitm_start` / `CVE-2026-114015:wloc_mitm_set_target` / `CVE-2026-114015:boringfail` / `CVE-2026-114015:com.apple.private.necp.*`
+- **Severity**: `HIGH` (`RiskTier.highRisk`)
+- **Detection Layer**: Layer 1 Entitlements & Layer 2 Static/Dynamic/Go-Rodata/Bundle Scanner (App-Group-independent pre-gating across main executable, `PlugIns/*.appex`, `Extensions/*.appex`, embedded `.framework`/`.dylib`, static Go `c-archive` `__TEXT,__rodata` tables, and `installation_proxy` / `devicectl` registry plugins)
+- **Technical Description**: Flags restricted Apple private network-interception entitlements (`com.apple.private.necp*`, `com.apple.private.neagent*`, `com.apple.private.networkextension*`, `com.apple.private.vpn*`), explicit `CVE-2026-114015` malformed-leaf TLS interception symbols and Go/C literals (`wloc_mitm_start`, `wloc_mitm_set_target`, `libwloc_mitm`, `wloc-mitm attacker`, `[wloc-mitm]`, `first certificate field is not TBSCertificate`, `boringfail_cert`, `--boringfail`), and structural/split-component `NetworkExtension` tunnel packages targeting Apple's CoreLocation wireless-location HTTPS endpoint (`/clls/wloc`) over local loopback proxy interception while preserving zero false positives on Go `crypto/x509` stdlib VPN clients (`Sing-box`, `Mihomo`, `WireGuard`) and proxy routing-exclusion rules (`-gs-loc.apple.com`).
+- **Exploit Path**: Embeds a local `NEPacketTunnelProvider` / `NEProxySettings` loopback proxy inside a zero-App-Group sideloaded `.ipa` that strips X.509 `signatureAlgorithm`/`signatureValue` fields from a forged leaf certificate (`CVE-2026-114015`), causing `_boringssl_helper_copy_certificates_from_CRYPTO_BUFFERs` to drop index 0 and pass the genuine upstream certificate chain to `SecTrust` so HTTPS traffic is intercepted and rewritten on-device without installing any root CA.
+- **Remediation**: Do not enable the app's VPN profile; delete the app and its VPN configuration under `Settings -> General -> VPN & Device Management`, and upgrade to iOS 27.3.1 / 26.7.5 / 18.7.13 / iPadOS 17.7.12+.
+
+#### `EXP-17`: Sideloaded `NetworkExtension` Full-Traffic Tunnel Surface
+- **Identifier**: `NetworkExtension:SideloadedTunnel`
+- **Severity**: `MEDIUM` (`RiskTier.caution`)
+- **Detection Layer**: Layer 1 Entitlements, Layer 2 `.appex` `Info.plist` & Mach-O Symbol Scanner, and Installed Registry Scanner (`installation_proxy` & `devicectl`, zero App Groups required)
+- **Technical Description**: Flags non-App Store and non-TestFlight sideloaded, enterprise, ad-hoc, or unsigned packages and `.appex` extensions that declare active `com.apple.developer.networking.networkextension` / `com.apple.developer.networking.vpn.api` / `com.apple.developer.system-extension.install` entitlements, `NSExtensionPointIdentifier` under `com.apple.networkextension.*` (`packet-tunnel`, `app-proxy`, `filter-data`, `dns-proxy`, `transparent-proxy`), or unencrypted `NEPacketTunnelProvider` / `NEAppProxyProvider` / `NETunnelProviderManager` classes, while exempting verified App Store and TestFlight VPN clients (`Surge`, `Shadowrocket`, `Quantumult X`, `Loon`, `Stash`, `WireGuard`) and IoT Wi-Fi hotspot helpers (`NEHotspotConfigurationManager` / `NEHotspotNetwork`).
+- **Exploit Path**: Sideloaded network tunnel extensions require zero App Groups to intercept device-wide traffic and, on firmware vulnerable to `CVE-2026-114015`, can perform silent on-device HTTPS MITM without a user-trusted CA certificate.
+- **Remediation**: Verify build provenance before granting VPN configuration permissions; import the `.ipa` into WQGuard to run full Mach-O binary inspection across all embedded `.appex` binaries.
+
 ---
 
 ### 3.3 Comprehensive Threat Signature Matrix
@@ -603,6 +619,8 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 | **`EXP-13`** | `CVE-2026-145459` (SQLite B-Tree/WAL & `MobileBackup`) | `HIGH` | `highRisk` | L1 / L2 / L3 | SQLite `fts3_tokenizer` / `ATTACH` / `Manifest.db` & `BookRestore` SQLite seeds |
 | **`EXP-14`** | `CVE-2026-132413` (`TCC.framework` SPI & `tccd`) | `HIGH` | `highRisk` | L1 / L2 | Private TCC mutation SPI & `tccd` race authorization bypass |
 | **`EXP-15`** | `0day:hotd0g` (`VoiceShortcuts` / `siriactionsd` / `PhotosFileProvider`) | `HIGH` | `highRisk` | L1 / L2 | Unpatched 0-day cross-container bookmark sandbox escape (zero App Groups) |
+| **`EXP-16`** | `CVE-2026-114015:*` (`LocalTunnelMITMHijack` / `wloc-mitm` / `necp*`) | `HIGH` | `highRisk` | L1 / L2 | On-device malformed-leaf TLS MITM tunnel & private NECP interception |
+| **`EXP-17`** | `NetworkExtension:SideloadedTunnel` | `MEDIUM` | `caution` | L1 / L2 | Sideloaded / unsigned full-traffic `NetworkExtension` tunnel capability |
 
 ---
 
@@ -647,7 +665,7 @@ WQGuard provides ready-to-import shield profiles across **Surge (`.sgmodule`), S
 ```ini
 #!name=WQGuard · Brotli Downgrade Shield / 防溢出降级护盾 (CVE-2026-111497)
 #!desc=Mitigates unpatched iOS 26.x / 27.0–27.2.0 libbrotli heap OOB write (CVE-2026-111497 / HTTP2Shell, CVSS 9.2) by stripping br in Accept-Encoding & blocking unsolicited br responses; 16 Apple/banking exclusions. | 针对未修复 libbrotli 堆越界写漏洞，剥离 br 压缩声明并拦截强推响应；内置 16 项苹果与网银负向排除。
-#!version=1.4.1
+#!version=1.4.2
 #!category=Security / 安全防护
 #!arguments=EXTRA_MITM_HOSTS:*.example.invalid
 #!arguments-desc=Extra hostnames/wildcards for Brotli downgrade protection (set * to cover all Safari/WebView domains; Apple & banking domains remain excluded). | 可追加高风险自定义域名（填 * 可覆盖全站流量，内置排除列表保障苹果与网银不受影响）。

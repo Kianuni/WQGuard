@@ -388,6 +388,7 @@ public final class WhitelistEngine: @unchecked Sendable {
             || sig.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
             || sig.hasPrefix(IOCTokenArmor.tVoiceShortcutsPrivPrefix)
             || sig.hasPrefix(IOCTokenArmor.tSiriVoiceShortcutsPrefix)
+            || ExpandedThreatCatalog.matchesPrivateNetworkEntitlementKey(sig)
             || sig.hasPrefix("com.apple.private.photos.")
             || (sig.hasPrefix("UIBackgroundModes(") && sig.hasSuffix("+\(IOCTokenArmor.tUIPasteboard)")) {
             return true

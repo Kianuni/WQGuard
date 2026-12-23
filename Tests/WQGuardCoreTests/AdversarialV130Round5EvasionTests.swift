@@ -465,7 +465,13 @@ extension AdversarialV130Round5EvasionTests {
         "com.apple.siri.VoiceShortcuts.xpc",
         "com.apple.siriactionsd",
         "com.apple.mobileslideshow.PhotosFileProvider",
-        "com.apple.FileProvider.LocalStorage"
+        "com.apple.FileProvider.LocalStorage",
+        "wloc-mitm attacker",
+        "[wloc-mitm]",
+        "libwloc_mitm",
+        "first certificate field is not TBSCertificate",
+        "boringfail_cert",
+        "--boringfail"
     ]
 
     private static func decodeAllTokens() -> [String] {
@@ -486,7 +492,13 @@ extension AdversarialV130Round5EvasionTests {
             IOCTokenArmor.tVoiceShortcutsXPC,
             IOCTokenArmor.tSiriActionsd,
             IOCTokenArmor.tPhotosFileProviderId,
-            IOCTokenArmor.tLocalStorageProviderId
+            IOCTokenArmor.tLocalStorageProviderId,
+            IOCTokenArmor.tLmSubject,
+            IOCTokenArmor.tLmTag,
+            IOCTokenArmor.tLmArchive,
+            IOCTokenArmor.tLmTbsErr,
+            IOCTokenArmor.tLmBfCert,
+            IOCTokenArmor.tLmBfOpt
         ]
     }
 

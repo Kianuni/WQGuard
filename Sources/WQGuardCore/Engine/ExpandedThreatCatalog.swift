@@ -1446,6 +1446,249 @@ public enum ExpandedThreatCatalog {
         return indicators
     }
 
+    // MARK: - 11b. Sideloaded NetworkExtension Tunnel & On-Device CVE-2026-114015 Local MITM Evaluators
+
+    /// Returns `true` when `key` belongs to Apple's restricted private NECP / NEAgent / NetworkExtension / VPN entitlement families.
+    public static func matchesPrivateNetworkEntitlementKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let prefixes = [
+            IOCTokenArmor.tNecpPriv,
+            IOCTokenArmor.tNeagPriv,
+            IOCTokenArmor.tNePriv,
+            IOCTokenArmor.tVpnPriv
+        ]
+        return prefixes.contains { pfx in
+            trimmed == pfx || trimmed.hasPrefix(pfx + ".") || trimmed.hasPrefix(pfx + "-")
+        }
+    }
+
+    /// Extracts a `com.apple.networkextension.*` extension-point identifier from an `.appex`, ExtensionKit, or registry `Info.plist`.
+    public static func extractNetworkExtensionPointIdentifier(from infoPlist: [String: Any]) -> String? {
+        let nsExt = infoPlist["NSExtension"] as? [String: Any]
+        let nsExtAttrs = nsExt?["NSExtensionAttributes"] as? [String: Any]
+        let exAttrs = infoPlist["EXAppExtensionAttributes"] as? [String: Any]
+        let candidates: [String?] = [
+            nsExt?["NSExtensionPointIdentifier"] as? String,
+            nsExtAttrs?["NSExtensionPointIdentifier"] as? String,
+            nsExt?["EXExtensionPointIdentifier"] as? String,
+            exAttrs?["EXExtensionPointIdentifier"] as? String,
+            infoPlist["NSExtensionPointIdentifier"] as? String,
+            infoPlist["EXExtensionPointIdentifier"] as? String,
+            infoPlist["ExtensionPointIdentifier"] as? String,
+            infoPlist["extensionPointIdentifier"] as? String
+        ]
+        let pfx = IOCTokenArmor.tNEPtPfx.lowercased()
+        for raw in candidates {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else {
+                continue
+            }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix(pfx) && lower.count > pfx.count {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    /// Extracts active public NetworkExtension / VPN / SystemExtension capability tokens from an entitlement dictionary,
+    /// ignoring inactive `false`, `0`, `""`, `[]`, or `{}` placeholders (such as TestFlight beta stub entitlements).
+    public static func extractActivePublicTunnelEntitlements(from entitlements: [String: Any]) -> [String] {
+        var capabilities: Set<String> = []
+        let neKey = IOCTokenArmor.tNEEnt
+        let vpnKey = IOCTokenArmor.tVPNEnt
+        let sysExtKey = IOCTokenArmor.tSysExtEnt
+
+        for key in [neKey, vpnKey] {
+            guard let rawVal = entitlements[key], !isInactiveEntitlementValue(rawVal) else { continue }
+            let strings = extractNonEmptyEntitlementStrings(rawVal)
+            if !strings.isEmpty {
+                for s in strings { capabilities.insert(s) }
+            } else if parseEntitlementBool(rawVal) == true {
+                capabilities.insert(key)
+            }
+        }
+        if let rawSysExt = entitlements[sysExtKey], !isInactiveEntitlementValue(rawSysExt) {
+            let strings = extractNonEmptyEntitlementStrings(rawSysExt)
+            if !strings.isEmpty {
+                for s in strings { capabilities.insert(s) }
+            } else if parseEntitlementBool(rawSysExt) == true {
+                capabilities.insert("system-extension.install")
+            }
+        }
+        return capabilities.sorted()
+    }
+
+    /// Evaluates 3-tier NetworkExtension full-traffic tunnel & on-device `CVE-2026-114015` malformed-leaf local MITM indicators:
+    /// - Tier 0 (`.safe`): Verified App Store and TestFlight apps are exempted from public `NetworkExtension` `.caution` warnings.
+    /// - Tier 1 (`.caution`): Sideloaded / enterprise / ad-hoc / unsigned packages declaring or embedding full-traffic `NetworkExtension` tunnels (even with zero App Groups).
+    /// - Tier 2 (`.highRisk`): Restricted Apple private NECP/NEAgent/NetworkExtension entitlements, explicit `wloc-mitm` / `boringfail` weaponization markers, or local tunnel + `/clls/wloc` HTTPS MITM hijacking.
+    public static func evaluateNetworkExtensionAndLocalMITM(
+        linkedDylibs: [String],
+        symbols: [String],
+        textStrings: [String],
+        infoPlist: [String: Any],
+        entitlements: [String: Any],
+        installChannel: InstallChannel,
+        cryptid: UInt32,
+        codeSignatureTrust: CodeSignatureTrustDisposition = .appleAppStoreVerified,
+        hasMissingCodeSignature: Bool = false,
+        hasEmbeddedTunnelExtension: Bool = false
+    ) -> [ThreatIndicator] {
+        var indicators: [ThreatIndicator] = []
+        var emittedSignatures: Set<String> = []
+
+        func appendOnce(_ indicator: ThreatIndicator) {
+            if emittedSignatures.insert(indicator.signature).inserted {
+                indicators.append(indicator)
+            }
+        }
+
+        // 1. Tier 2A (.highRisk): Restricted Apple private NECP / NEAgent / NetworkExtension / VPN entitlements
+        for key in entitlements.keys.sorted() where matchesPrivateNetworkEntitlementKey(key) {
+            if isInactiveEntitlementValue(entitlements[key]) {
+                continue
+            }
+            appendOnce(ThreatIndicator(
+                signature: "CVE-2026-114015:\(key)",
+                description: WQLocale.pick(
+                    en: "Declares restricted Apple private network-interception entitlement (\(key)), enabling unauthorized kernel NECP policy control or system-wide traffic hijacking.",
+                    zh: "声明了 Apple 私有网络控制与流量劫持特权 (\(key))，可越权操控内核 NECP 路由策略或拦截系统全局流量。"
+                ),
+                category: "AirDrop / Local Tunnel TLS MITM (CVE-2026-114015)",
+                location: "CSBlob Entitlements",
+                severity: .highRisk
+            ))
+        }
+
+        let isVerifiedStoreOrTestFlight = (installChannel == .appStore || installChannel == .testFlight)
+            && codeSignatureTrust == .appleAppStoreVerified
+            && !hasMissingCodeSignature
+            && cryptid != 0
+
+        let extPoint = extractNetworkExtensionPointIdentifier(from: infoPlist)
+        let publicTunnelCaps = extractActivePublicTunnelEntitlements(from: entitlements)
+        let canInspectBinaries = (cryptid == 0)
+            || hasMissingCodeSignature
+            || (codeSignatureTrust != .appleAppStoreVerified)
+            || installChannel.isSideloadedOrEnterprise
+
+        var binaryTunnelMatch: (matched: Bool, detail: String?) = (false, nil)
+        if canInspectBinaries {
+            let augmentedSymbols = MachOScanner.augmentSymbolsWithDynamicTextStrings(symbols: symbols, textStrings: textStrings)
+            binaryTunnelMatch = MachOScanner.hasNetworkExtensionTunnelBinarySignals(
+                linkedDylibs: linkedDylibs,
+                symbols: augmentedSymbols
+            )
+
+            // 2. Tier 2B (.highRisk): Explicit CVE-2026-114015 / wloc-mitm / boringfail symbols & strings
+            let localMitmSymTargets: Set<String> = [IOCTokenArmor.tLmStart, IOCTokenArmor.tLmTarget]
+            for sym in augmentedSymbols {
+                if let rule = MachOScanner.matchesStandaloneExploitSymbol(sym),
+                   localMitmSymTargets.contains(where: { rule.pattern == "CVE-2026-114015:\($0)" }) {
+                    appendOnce(rule.toIndicator(at: "LC_SYMTAB (\(sym))"))
+                }
+            }
+            if MachOScanner.hasDynamicSymbolOrRuntimeResolverInSymbols(augmentedSymbols) {
+                for str in textStrings {
+                    if let rule = MachOScanner.matchesStandaloneExploitSymbol(str),
+                       localMitmSymTargets.contains(where: { rule.pattern == "CVE-2026-114015:\($0)" }) {
+                        appendOnce(rule.toIndicator(at: "__TEXT,__cstring (\(str))"))
+                    }
+                }
+            }
+
+            let localMitmStringKeys = [
+                IOCTokenArmor.tLmSubject,
+                IOCTokenArmor.tLmTag,
+                IOCTokenArmor.tLmArchive,
+                IOCTokenArmor.tLmTbsErr,
+                IOCTokenArmor.tLmBfCert,
+                IOCTokenArmor.tLmBfOpt
+            ]
+            for str in textStrings {
+                for key in localMitmStringKeys {
+                    let matched = (str == key)
+                        || MachOScanner.containsStructuredLocalMitmToken(in: Data(str.utf8), goSectionRanges: [], token: key)
+                    if matched, let rule = SignatureCatalog.standaloneExploitStringRules[key] {
+                        appendOnce(rule.toIndicator(at: "__TEXT"))
+                    }
+                }
+            }
+
+            // 3. Tier 2C (.highRisk): Structural / Split-Component Local Tunnel + Apple CoreLocation `/clls/wloc` HTTPS MITM Hijack
+            let hasAnyTunnelSurface = hasEmbeddedTunnelExtension
+                || (extPoint != nil)
+                || !publicTunnelCaps.isEmpty
+                || binaryTunnelMatch.matched
+            let hasLocMitmPath = textStrings.contains { str in
+                str == IOCTokenArmor.tLmLocPath
+                    || MachOScanner.containsStructuredLocalMitmToken(in: Data(str.utf8), goSectionRanges: [], token: IOCTokenArmor.tLmLocPath)
+            }
+            if hasAnyTunnelSurface && hasLocMitmPath {
+                var targetEndpoints: [String] = []
+                for hostKey in [IOCTokenArmor.tLmLocHostA, IOCTokenArmor.tLmLocHostB] {
+                    let hasHost = textStrings.contains { str in
+                        str == hostKey
+                            || MachOScanner.containsStructuredLocalMitmToken(in: Data(str.utf8), goSectionRanges: [], token: hostKey)
+                    }
+                    if hasHost {
+                        targetEndpoints.append(hostKey)
+                    }
+                }
+                targetEndpoints.append(IOCTokenArmor.tLmLocPath)
+                let endpointSummary = targetEndpoints.joined(separator: " + ")
+                appendOnce(ThreatIndicator(
+                    signature: SignatureCatalog.localTunnelMitmTupleRule.pattern,
+                    description: WQLocale.pick(
+                        en: "Unencrypted NetworkExtension tunnel package targets Apple CoreLocation wireless-location HTTPS service (\(endpointSummary)) for on-device loopback TLS MITM interception and payload rewriting without a user-installed CA (CVE-2026-114015).",
+                        zh: "未加密的侧载 NetworkExtension 隧道组件内嵌针对 Apple 系统无线定位 HTTPS 服务 (\(endpointSummary)) 的本机回环 TLS 中间人劫持与响应篡改逻辑，可在未修复 CVE-2026-114015 的系统上免装根证书接管系统服务加密通信。"
+                    ),
+                    category: SignatureCatalog.localTunnelMitmTupleRule.category,
+                    location: SignatureCatalog.localTunnelMitmTupleRule.defaultLocation,
+                    severity: .highRisk
+                ))
+            }
+        }
+
+        // 4. Tier 1 (.caution): Sideloaded / Enterprise / Unsigned NetworkExtension Tunnel Capability (zero App Groups needed)
+        if !isVerifiedStoreOrTestFlight {
+            var evidenceParts: [String] = []
+            var locationParts: [String] = []
+            if let extPoint {
+                evidenceParts.append(extPoint)
+                locationParts.append("Info.plist")
+            }
+            if !publicTunnelCaps.isEmpty {
+                evidenceParts.append(contentsOf: publicTunnelCaps)
+                locationParts.append("CSBlob Entitlements")
+            }
+            if binaryTunnelMatch.matched, let symDetail = binaryTunnelMatch.detail {
+                if !evidenceParts.contains(symDetail) {
+                    evidenceParts.append(symDetail)
+                }
+                locationParts.append("Mach-O")
+            }
+            if !evidenceParts.isEmpty {
+                let detailStr = evidenceParts.joined(separator: ", ")
+                let locStr = locationParts.joined(separator: " + ")
+                appendOnce(ThreatIndicator(
+                    signature: "NetworkExtension:SideloadedTunnel",
+                    description: WQLocale.pick(
+                        en: "Sideloaded or non-App Store package embeds full-device NetworkExtension tunnel/proxy capabilities (\(detailStr)). Even without App Groups, a local tunnel intercepts device network flows and, on firmware vulnerable to CVE-2026-114015 (< 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12), can decrypt HTTPS without installing a root CA certificate. Verify build origin before enabling VPN.",
+                        zh: "非 App Store 侧载应用内嵌了全机流量隧道或代理拦截能力 (\(detailStr))。即便未声明 App Group，该隧道启用后也可接管本机网络流量；在未修复 CVE-2026-114015（低于 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12）的系统上甚至无需安装 CA 根证书即可在本机实施 HTTPS 中间人解密，启用 VPN 前请严格核验构建来源。"
+                    ),
+                    category: "Sideloaded Network Tunnel Surface",
+                    location: locStr,
+                    severity: .caution
+                ))
+            }
+        }
+
+        return indicators
+    }
+
     // MARK: - 12. Weaponized SQLite 3 / WAL / Journal Exploit Seed Scanner (CVE-2026-145459 & BookRestore)
 
     private static let sqlite3HeaderMagic: [UInt8] = [

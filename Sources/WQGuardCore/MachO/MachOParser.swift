@@ -1385,6 +1385,11 @@ public struct MachOFile: Sendable {
                                                 if hasPlaintextCStringSpan(start: sLo, length: sLen) {
                                                     return true
                                                 }
+                                            } else if sName == "__rodata" || sName == "__const" || sName == "__noptrdata" {
+                                                if hasPlaintextCStringSpan(start: sLo, length: sLen)
+                                                    || Self.hasPackedExploitRunInReadOnlySpan(base: base, start: sLo, length: sLen) {
+                                                    return true
+                                                }
                                             } else if containsEntryPoint || Self.shouldScanSectionForDirectSyscalls(sect, in: seg, sliceSize: sliceData.count) {
                                                 if hasPlaintextCodeSpan(start: sLo, length: sLen) {
                                                     return true
@@ -1587,7 +1592,12 @@ public struct MachOFile: Sendable {
             IOCTokenArmor.tAccSetupFw, IOCTokenArmor.tMobileBackupFw,
             IOCTokenArmor.tTCCPrivFw, IOCTokenArmor.tVoiceShortcutsFw,
             IOCTokenArmor.tXPCConnCls, IOCTokenArmor.tXpcCreateMachSvc,
-            IOCTokenArmor.tFPSbxWrapperCls
+            IOCTokenArmor.tFPSbxWrapperCls,
+            IOCTokenArmor.tLmLocPath, IOCTokenArmor.tLmLocPath.uppercased(),
+            IOCTokenArmor.tLmTag.uppercased(), IOCTokenArmor.tLmArchive.uppercased(),
+            IOCTokenArmor.tLmBfCert.uppercased(), IOCTokenArmor.tLmBfOpt.uppercased(),
+            IOCTokenArmor.tNEFw, IOCTokenArmor.tNEPktProv, IOCTokenArmor.tNEAppProv,
+            IOCTokenArmor.tNEPrxSet, IOCTokenArmor.tLmStart, IOCTokenArmor.tLmTarget
         ]
         for s in SignatureCatalog.directXPCRules.keys { rawSet.insert(s) }
         for s in SignatureCatalog.standaloneExploitStringRules.keys { rawSet.insert(s) }
@@ -1600,6 +1610,62 @@ public struct MachOFile: Sendable {
         }
         return out
     }()
+
+    private static let fairPlayPackedReadOnlyLowerNeedles: [[UInt8]] = [
+        Array(IOCTokenArmor.tLmLocPath.lowercased().utf8),
+        Array(IOCTokenArmor.tLmTag.lowercased().utf8),
+        Array(IOCTokenArmor.tLmSubject.lowercased().utf8),
+        Array(IOCTokenArmor.tLmArchive.lowercased().utf8),
+        Array(IOCTokenArmor.tLmTbsErr.lowercased().utf8),
+        Array(IOCTokenArmor.tLmBfCert.lowercased().utf8),
+        Array(IOCTokenArmor.tLmBfOpt.lowercased().utf8)
+    ]
+
+    /// Detects packed non-NUL Go/Rust exploit tokens (`>= 10` bytes) surrounded by high-entropy non-NUL padding inside `__rodata`, `__const`, or `__noptrdata`.
+    private static func hasPackedExploitRunInReadOnlySpan(base: UnsafePointer<UInt8>, start: Int, length: Int) -> Bool {
+        guard length >= 10 else { return false }
+        let end = start + length
+        var runStart = -1
+        var i = start
+        while i <= end {
+            let isPrintable = (i < end) && (base[i] >= 0x20 && base[i] <= 0x7E)
+            if isPrintable {
+                if runStart < 0 { runStart = i }
+            } else if runStart >= 0 {
+                let runLen = i - runStart
+                if runLen >= 32 {
+                    return true
+                }
+                if runLen >= 10 {
+                    for needle in fairPlayPackedReadOnlyLowerNeedles where runLen >= needle.count {
+                        let m = needle.count
+                        let last = i - m
+                        var p = runStart
+                        while p <= last {
+                            var ch0 = base[p]
+                            if ch0 >= 0x41 && ch0 <= 0x5A { ch0 &+= 0x20 }
+                            if ch0 == needle[0] {
+                                var ok = true
+                                for k in 1..<m {
+                                    var ck = base[p + k]
+                                    if ck >= 0x41 && ck <= 0x5A { ck &+= 0x20 }
+                                    if ck != needle[k] {
+                                        ok = false
+                                        break
+                                    }
+                                }
+                                if ok { return true }
+                            }
+                            p += 1
+                        }
+                    }
+                }
+                runStart = -1
+            }
+            i += 1
+        }
+        return false
+    }
 
     private static let fairPlayExtraCStringBuckets: [[[UInt8]]] = {
         var buckets = [[[UInt8]]](repeating: [], count: 256)

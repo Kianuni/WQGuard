@@ -56,6 +56,28 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
     public let backgroundModes: [String]
     public let bundlePath: String
     public let containerPath: String?
+    public let networkExtensionCapabilities: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case bundleId
+        case displayName
+        case version
+        case applicationType
+        case signerIdentity
+        case profileValidated
+        case hasAppStoreMetadata
+        case teamId
+        case appGroups
+        case keychainAccessGroups
+        case tccAllowedServices
+        case booleanEntitlements
+        case stringEntitlements
+        case allEntitlementKeys
+        case backgroundModes
+        case bundlePath
+        case containerPath
+        case networkExtensionCapabilities
+    }
 
     public init(
         bundleId: String,
@@ -74,7 +96,8 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
         allEntitlementKeys: [String] = [],
         backgroundModes: [String] = [],
         bundlePath: String = "",
-        containerPath: String? = nil
+        containerPath: String? = nil,
+        networkExtensionCapabilities: [String] = []
     ) {
         self.bundleId = bundleId
         self.displayName = displayName
@@ -93,6 +116,29 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
         self.backgroundModes = backgroundModes
         self.bundlePath = bundlePath
         self.containerPath = containerPath
+        self.networkExtensionCapabilities = networkExtensionCapabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleId = try container.decode(String.self, forKey: .bundleId)
+        self.displayName = try container.decode(String.self, forKey: .displayName)
+        self.version = try container.decode(String.self, forKey: .version)
+        self.applicationType = try container.decode(String.self, forKey: .applicationType)
+        self.signerIdentity = try container.decodeIfPresent(String.self, forKey: .signerIdentity)
+        self.profileValidated = try container.decode(Bool.self, forKey: .profileValidated)
+        self.hasAppStoreMetadata = try container.decode(Bool.self, forKey: .hasAppStoreMetadata)
+        self.teamId = try container.decodeIfPresent(String.self, forKey: .teamId)
+        self.appGroups = try container.decode([String].self, forKey: .appGroups)
+        self.keychainAccessGroups = try container.decode([String].self, forKey: .keychainAccessGroups)
+        self.tccAllowedServices = try container.decode([String].self, forKey: .tccAllowedServices)
+        self.booleanEntitlements = try container.decode([String: Bool].self, forKey: .booleanEntitlements)
+        self.stringEntitlements = try container.decode([String: String].self, forKey: .stringEntitlements)
+        self.allEntitlementKeys = try container.decode([String].self, forKey: .allEntitlementKeys)
+        self.backgroundModes = try container.decode([String].self, forKey: .backgroundModes)
+        self.bundlePath = try container.decode(String.self, forKey: .bundlePath)
+        self.containerPath = try container.decodeIfPresent(String.self, forKey: .containerPath)
+        self.networkExtensionCapabilities = try container.decodeIfPresent([String].self, forKey: .networkExtensionCapabilities) ?? []
     }
 
     /// Parses a single dictionary emitted by `com.apple.mobile.installation_proxy` or `pymobiledevice3`.
@@ -186,11 +232,18 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
                 || k.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
                 || k.hasPrefix(ExpandedThreatCatalog.photosEntitlementPrefix)
                 || k == ExpandedThreatCatalog.photosBourgeoisieEntitlement
+                || k == IOCTokenArmor.tNEEnt
+                || k == IOCTokenArmor.tVPNEnt
+                || k == IOCTokenArmor.tSysExtEnt
             let allowsEmptyPlaceholderAsInactive = k.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tMobileBackupPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tVoiceShortcutsPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tSiriVoiceShortcutsPrefix)
+                || ExpandedThreatCatalog.matchesPrivateNetworkEntitlementKey(k)
+                || k == IOCTokenArmor.tNEEnt
+                || k == IOCTokenArmor.tVPNEnt
+                || k == IOCTokenArmor.tSysExtEnt
                 || k.hasPrefix(ExpandedThreatCatalog.photosEntitlementPrefix)
                 || k == ExpandedThreatCatalog.photosBourgeoisieEntitlement
                 || collectionCapableEscapeKeys.contains(k)
@@ -222,6 +275,8 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
                 if ExpandedThreatCatalog.isInactiveEntitlementValue(dictVal) && allowsEmptyPlaceholderAsInactive {
                     boolEnts[k] = false
                 }
+            } else if v is NSNull, allowsEmptyPlaceholderAsInactive {
+                boolEnts[k] = false
             }
         }
 
@@ -268,6 +323,43 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             ?? "/var/containers/Bundle/Application/\(bundleId)"
         let containerPath = dict["Container"] as? String
 
+        var netExtCapSet = Set(ExpandedThreatCatalog.extractActivePublicTunnelEntitlements(from: entDict))
+        var allEntKeySet = Set(entDict.keys)
+        if let topExtPoint = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: dict) {
+            netExtCapSet.insert(topExtPoint)
+        }
+        if let topInfo = (dict["InfoPlist"] as? [String: Any]) ?? (dict["infoPlist"] as? [String: Any]),
+           let topInfoExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: topInfo) {
+            netExtCapSet.insert(topInfoExtPt)
+        }
+        let pluginEntries: [[String: Any]] = {
+            if let arr = dict["PluginKitPlugins"] as? [[String: Any]] { return arr }
+            if let map = dict["PluginKitPlugins"] as? [String: Any] {
+                return map.values.compactMap { $0 as? [String: Any] }
+            }
+            return []
+        }()
+        for plug in pluginEntries {
+            if let plugExtPoint = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: plug) {
+                netExtCapSet.insert(plugExtPoint)
+            }
+            if let plugInfo = (plug["InfoPlist"] as? [String: Any]) ?? (plug["infoPlist"] as? [String: Any]),
+               let plugInfoExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: plugInfo) {
+                netExtCapSet.insert(plugInfoExtPt)
+            }
+            if let plugEnts = (plug["Entitlements"] as? [String: Any]) ?? (plug["entitlements"] as? [String: Any]) {
+                for cap in ExpandedThreatCatalog.extractActivePublicTunnelEntitlements(from: plugEnts) {
+                    netExtCapSet.insert(cap)
+                }
+                for (pk, pv) in plugEnts where ExpandedThreatCatalog.matchesPrivateNetworkEntitlementKey(pk) {
+                    if !ExpandedThreatCatalog.isInactiveEntitlementValue(pv) {
+                        boolEnts[pk] = true
+                        allEntKeySet.insert(pk)
+                    }
+                }
+            }
+        }
+
         return InstalledAppRegistryRecord(
             bundleId: bundleId,
             displayName: displayName,
@@ -282,10 +374,11 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             tccAllowedServices: Array(Set(tccServices)).sorted(),
             booleanEntitlements: boolEnts,
             stringEntitlements: strEnts,
-            allEntitlementKeys: Array(entDict.keys).sorted(),
+            allEntitlementKeys: Array(allEntKeySet).sorted(),
             backgroundModes: bgModes,
             bundlePath: bundlePath,
-            containerPath: containerPath
+            containerPath: containerPath,
+            networkExtensionCapabilities: netExtCapSet.sorted()
         )
     }
 
@@ -465,6 +558,7 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
         var strEnts: [String: String] = [:]
         var keychainGroups: [String] = []
         var tccServices: [String] = []
+        var netExtCapSet: Set<String> = []
         var allEntKeySet: Set<String> = []
         var teamId = dict["teamIdentifier"] as? String
         let rawEntDict = (dict["entitlements"] as? [String: Any]) ?? (dict["Entitlements"] as? [String: Any])
@@ -474,10 +568,38 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             for g in parsedFromEnt.appGroups { groupSet.insert(g) }
             keychainGroups = parsedFromEnt.keychainAccessGroups
             tccServices = parsedFromEnt.tccAllowedServices
+            netExtCapSet.formUnion(parsedFromEnt.networkExtensionCapabilities)
             boolEnts = parsedFromEnt.booleanEntitlements
             strEnts = parsedFromEnt.stringEntitlements
             allEntKeySet.formUnion(parsedFromEnt.allEntitlementKeys)
             if teamId == nil { teamId = parsedFromEnt.teamId }
+        }
+        if let topDirectExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: dict) {
+            netExtCapSet.insert(topDirectExtPt)
+        }
+        if let topInfo = (dict["infoPlist"] as? [String: Any]) ?? (dict["InfoPlist"] as? [String: Any]),
+           let topInfoExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: topInfo) {
+            netExtCapSet.insert(topInfoExtPt)
+        }
+        if let appExtensions = dict["appExtensions"] as? [[String: Any]] {
+            for ext in appExtensions {
+                if let directExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: ext) {
+                    netExtCapSet.insert(directExtPt)
+                }
+                if let extInfo = (ext["infoPlist"] as? [String: Any]) ?? (ext["InfoPlist"] as? [String: Any]),
+                   let infoExtPt = ExpandedThreatCatalog.extractNetworkExtensionPointIdentifier(from: extInfo) {
+                    netExtCapSet.insert(infoExtPt)
+                }
+                if let extEnts = (ext["entitlements"] as? [String: Any]) ?? (ext["Entitlements"] as? [String: Any]) {
+                    netExtCapSet.formUnion(ExpandedThreatCatalog.extractActivePublicTunnelEntitlements(from: extEnts))
+                    for (ek, ev) in extEnts where ExpandedThreatCatalog.matchesPrivateNetworkEntitlementKey(ek) {
+                        if !ExpandedThreatCatalog.isInactiveEntitlementValue(ev) {
+                            boolEnts[ek] = true
+                            allEntKeySet.insert(ek)
+                        }
+                    }
+                }
+            }
         }
 
         let hasRestricted2026OrPhotos = allEntKeySet.contains { key in
@@ -604,7 +726,8 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             allEntitlementKeys: Array(allEntKeySet).sorted(),
             backgroundModes: bgModes,
             bundlePath: storedBundlePath,
-            containerPath: containerPath
+            containerPath: containerPath,
+            networkExtensionCapabilities: netExtCapSet.sorted()
         )
     }
 }
@@ -748,14 +871,14 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             }
         } else if let dict = rootObject as? [String: Any] {
             if let resultObj = dict["result"] as? [String: Any],
-               let ctlApps = resultObj["apps"] as? [[String: Any]] {
+               let ctlApps = (resultObj["apps"] as? [[String: Any]]) ?? (resultObj["appExtensions"] as? [[String: Any]]) {
                 for sub in ctlApps {
                     if let rec = InstalledAppRegistryRecord.fromDeviceCtlDictionary(sub)
                         ?? InstalledAppRegistryRecord.fromDictionary(sub) {
                         results.append(rec)
                     }
                 }
-            } else if let ctlApps = dict["apps"] as? [[String: Any]] {
+            } else if let ctlApps = (dict["apps"] as? [[String: Any]]) ?? (dict["appExtensions"] as? [[String: Any]]) {
                 for sub in ctlApps {
                     if let rec = InstalledAppRegistryRecord.fromDeviceCtlDictionary(sub)
                         ?? InstalledAppRegistryRecord.fromDictionary(sub) {
@@ -794,6 +917,18 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
     /// Secure-by-default: on a collision the RISKIEST record is kept (higher risk tier, then more
     /// indicators), so a clean duplicate can never shadow a malicious one.
     func deduplicate(_ records: [InstalledAppRegistryRecord]) -> [InstalledAppRegistryRecord] {
+        func deduplicationPriority(for finding: ScanFinding) -> Int {
+            switch finding.riskTier {
+            case .highRisk:
+                return 30
+            case .knownTool:
+                return finding.indicators.contains(where: { $0.severity == .highRisk }) ? 25 : 10
+            case .caution:
+                return 20
+            case .safe:
+                return 0
+            }
+        }
         var indexByBid: [String: Int] = [:]
         var unique: [InstalledAppRegistryRecord] = []
         unique.reserveCapacity(records.count)
@@ -808,9 +943,11 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             if existing == rec { continue }
             let a = evaluateRecord(existing)
             let b = evaluateRecord(rec)
-            let aRank = a.riskTier.severityRank
-            let bRank = b.riskTier.severityRank
-            if bRank > aRank || (bRank == aRank && b.indicators.count > a.indicators.count) {
+            let aRank = deduplicationPriority(for: a)
+            let bRank = deduplicationPriority(for: b)
+            if bRank > aRank
+                || (bRank == aRank && b.indicators.count > a.indicators.count)
+                || (bRank == aRank && b.indicators.count == a.indicators.count && rec.networkExtensionCapabilities.count > existing.networkExtensionCapabilities.count) {
                 unique[existingIdx] = rec
             }
         }
@@ -1068,7 +1205,13 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             "com.apple.schoolwork.classkitapp",
             "com.apple.business-essentials",
             "com.apple.ios.configurator",
-            "com.apple.iclouddriveapp"
+            "com.apple.iclouddriveapp",
+            "com.apple.sharingviewservice",
+            "com.apple.sharinguiservice",
+            "com.apple.networkextensionuiservice",
+            "com.apple.captivenetworksupport",
+            "com.apple.websheet",
+            "com.apple.vpnpreferences"
         ]
         for item in extras {
             ids.insert(item)
@@ -1519,6 +1662,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             || path.hasPrefix("/var/mobile/Containers/Bundle/Application/")
         )
         let isSystemAppType = (appType == "system" || appType == "internal" || appType == "hidden" || appType == "coreservices")
+        let isSSVSystemOrPluginType = isSystemAppType || (appType == "pluginkitplugin")
         let hasPlatformAppEnt = (record.booleanEntitlements["platform-application"] == true)
         let hasFullSandboxDisable = (record.booleanEntitlements["com.apple.private.security.no-sandbox"] == true
             || record.booleanEntitlements["com.apple.private.security.container-required"] == false)
@@ -1565,7 +1709,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 || entAppIdBidLower.hasPrefix("is.workflow.")
                 || entAppIdBidLower.hasPrefix("com.shazam.")
                 || bareMatchesOwnAppleBundle
-                || (isBareSingleSegmentId && isSSVSystemPath && isSystemAppType)
+                || (isBareSingleSegmentId && isSSVSystemPath && isSSVSystemOrPluginType)
             guard isAppleEntBidPrefix else { return false }
             let matchesRecBid = (entAppIdBidLower == lowerBid)
                 || bareMatchesOwnAppleBundle
@@ -1676,7 +1820,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 let hasUnlistedExplicitEntTeam = !explicitEntTeam.isEmpty
                     && !Self.knownAppleFirstPartyTeamIds.contains(explicitEntTeam.uppercased())
                 let isApplePlatformTeamBound = (
-                    isSSVSystemPath && isSystemAppType && (
+                    isSSVSystemPath && isSSVSystemOrPluginType && (
                         hasPlatformAppEnt
                         || hasValidComAppleAppId
                         || Self.canonicalRemovableAppleStockBundleIds.contains(lowerBid)
@@ -1705,7 +1849,7 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
             }
         }
 
-        if isSSVSystemPath && isSystemAppType {
+        if isSSVSystemPath && isSSVSystemOrPluginType {
             return true
         }
 
@@ -2227,6 +2371,26 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
 
     internal static func matchesRestricted2026PrivateEntitlementPrefix(_ key: String) -> Bool {
         restricted2026PrivateEntitlementPrefixes.contains { key.hasPrefix($0) }
+            || ExpandedThreatCatalog.matchesPrivateNetworkEntitlementKey(key)
+    }
+
+    /// Collects active public NetworkExtension / VPN / SystemExtension capabilities on a registry record,
+    /// combining `record.networkExtensionCapabilities` with any manually constructed `booleanEntitlements` / `stringEntitlements` / `allEntitlementKeys`.
+    private static func activeNetworkExtensionCapabilities(for record: InstalledAppRegistryRecord) -> [String] {
+        var caps = Set(record.networkExtensionCapabilities.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let hasParsedCaps = !caps.isEmpty
+        let publicKeys = [IOCTokenArmor.tNEEnt, IOCTokenArmor.tVPNEnt, IOCTokenArmor.tSysExtEnt]
+        for key in publicKeys {
+            if record.booleanEntitlements[key] == false {
+                continue
+            }
+            if let s = record.stringEntitlements[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                caps.insert(s)
+            } else if record.booleanEntitlements[key] == true || (!hasParsedCaps && record.allEntitlementKeys.contains(key)) {
+                caps.insert(key == IOCTokenArmor.tSysExtEnt ? "system-extension.install" : key)
+            }
+        }
+        return caps.sorted()
     }
 
     private func rawRestricted2026EntitlementKeys(in record: InstalledAppRegistryRecord) -> [String] {
@@ -2633,6 +2797,28 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                 indicators.append(ind)
                 matchedSignatures.insert(ind.signature)
             }
+
+            let privNetInds = ExpandedThreatCatalog.evaluateNetworkExtensionAndLocalMITM(
+                linkedDylibs: [],
+                symbols: [],
+                textStrings: [],
+                infoPlist: [:],
+                entitlements: rawEntMap,
+                installChannel: .appStore,
+                cryptid: 1,
+                codeSignatureTrust: .appleAppStoreVerified,
+                hasMissingCodeSignature: false
+            )
+            for ind in privNetInds where ind.severity == .highRisk {
+                indicators.append(ThreatIndicator(
+                    signature: ind.signature,
+                    description: ind.description,
+                    category: ind.category,
+                    location: "installation_proxy Entitlements",
+                    severity: ind.severity
+                ))
+                matchedSignatures.insert(ind.signature)
+            }
         }
 
         // 4. Keychain Wildcard Access
@@ -2782,6 +2968,26 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
                     severity: .caution
                 ))
                 matchedSignatures.insert(bgSig)
+            }
+        }
+
+        // 7a. Sideloaded / Enterprise NetworkExtension Full-Traffic Tunnel Surface (zero App Groups needed)
+        if channel.isSideloadedOrEnterprise && !isTrustedAppleRecord {
+            let activeTunnelCaps = Self.activeNetworkExtensionCapabilities(for: record)
+            if !activeTunnelCaps.isEmpty {
+                let capDetail = activeTunnelCaps.joined(separator: ", ")
+                let tunnelSig = "NetworkExtension:SideloadedTunnel"
+                indicators.append(ThreatIndicator(
+                    signature: tunnelSig,
+                    description: WQLocale.pick(
+                        en: "Installed sideloaded app holds NetworkExtension tunnel/VPN privileges (\(capDetail)). Even without App Groups, an active local tunnel intercepts device-wide network traffic and, on firmware vulnerable to CVE-2026-114015 (< 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12), can decrypt HTTPS without installing a root CA certificate. Import its .ipa to inspect embedded tunnel binaries.",
+                        zh: "已安装侧载应用持有 NetworkExtension 全机网络隧道或 VPN 权限 (\(capDetail))。即便未声明 App Group，启用该隧道也可接管全机流量；在未修复 CVE-2026-114015（低于 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12）的系统上无需安装 CA 根证书即可在本机实施 HTTPS 中间人劫持，建议导入对应 .ipa 对扩展二进制做静态排查。"
+                    ),
+                    category: "Sideloaded Network Tunnel Surface",
+                    location: "installation_proxy Entitlements",
+                    severity: .caution
+                ))
+                matchedSignatures.insert(tunnelSig)
             }
         }
 

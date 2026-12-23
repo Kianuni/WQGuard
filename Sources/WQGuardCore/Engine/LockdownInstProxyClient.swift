@@ -896,7 +896,13 @@ public final class LockdownInstProxyClient: @unchecked Sendable {
                     "TeamIdentifier",
                     "BundlePath",
                     "Path",
-                    "Container"
+                    "Container",
+                    "PluginKitPlugins",
+                    "NSExtension",
+                    "NSExtensionPointIdentifier",
+                    "EXAppExtensionAttributes",
+                    "EXExtensionPointIdentifier",
+                    "ExtensionPointIdentifier"
                 ]
             ]
         ]

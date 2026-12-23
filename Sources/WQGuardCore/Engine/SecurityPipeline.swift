@@ -402,7 +402,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         let binInspectable = !details.isFairPlayEncrypted || details.hasUnencryptedSegments || codeSigTrust.isDisqualifiedFromAppStore || hasMissingCS
         let binSymbolsInspectable = binInspectable || codeSigTrust != .appleAppStoreVerified
         let unencSyms: Set<String> = binSymbolsInspectable ? Set(details.symbols) : []
-        let unencStrs: Set<String> = binInspectable ? Set(details.textStrings) : []
+        let unencStrs: Set<String> = binSymbolsInspectable ? Set(details.textStrings) : []
         let effectivePlist: [String: Any]
         if hasEmbeddedInfoPlist {
             effectivePlist = embeddedPlist
@@ -590,7 +590,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         }
         let dirURL = URL(fileURLWithPath: cleanPath, isDirectory: true)
         let ext = dirURL.pathExtension.lowercased()
-        if ext == "app" || ext == "appex" || ext == "xpc" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
+        if ext == "app" || ext == "appex" || ext == "xpc" || ext == "systemextension" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
             return true
         }
         var markerSt = stat()
@@ -913,15 +913,15 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         
         let execData = try IPAPackageScanner.readBoundedRegularFileDirectNoFollow(at: execReadURL)
         let mainSlices = try MachOParser.shared.parseAllSlices(data: execData)
-        if infoDict.isEmpty {
-            for slice in MachOParser.selectAuditSlices(from: mainSlices) {
-                if let sPlist = slice.embeddedInfoPlist {
-                    for (k, v) in sPlist where infoDict[k] == nil {
-                        infoDict[k] = v
-                    }
-                    if rawInfoPlistData == nil {
-                        rawInfoPlistData = Self.extractRawEmbeddedInfoPlistData(from: slice)
-                    }
+        let hadOnDiskInfoPlist = (rawInfoPlistData != nil)
+        let onDiskRawPlistBid = (infoDict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        for slice in MachOParser.selectAuditSlices(from: mainSlices) {
+            if let sPlist = slice.embeddedInfoPlist {
+                for (k, v) in sPlist where infoDict[k] == nil {
+                    infoDict[k] = v
+                }
+                if !hadOnDiskInfoPlist && rawInfoPlistData == nil {
+                    rawInfoPlistData = Self.extractRawEmbeddedInfoPlistData(from: slice)
                 }
             }
         }
@@ -932,6 +932,13 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             ? nil
             : (infoDict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasExplicitPlistBundleId = (rawPlistBundleId != nil && !rawPlistBundleId!.isEmpty)
+        let bindingPlistBundleId: String? = {
+            guard !isTopLevelXCFramework else { return nil }
+            if hadOnDiskInfoPlist {
+                return (onDiskRawPlistBid != nil && !onDiskRawPlistBid!.isEmpty) ? onDiskRawPlistBid : nil
+            }
+            return hasExplicitPlistBundleId ? rawPlistBundleId : nil
+        }()
         let bundleId = (hasExplicitPlistBundleId ? rawPlistBundleId! : nil) ?? bundleStem
         let displayName = infoDict["CFBundleDisplayName"] as? String ?? infoDict["CFBundleName"] as? String ?? bundleStem
         let version = infoDict["CFBundleShortVersionString"] as? String ?? infoDict["CFBundleVersion"] as? String ?? "1.0"
@@ -951,7 +958,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
            let plistBindingFailure = CSBlobParser.shared.verifyBundleInfoPlistBinding(
                fromSlices: mainSlices,
                infoPlistData: rawInfoPlistData,
-               plistBundleId: hasExplicitPlistBundleId ? bundleId : nil
+               plistBundleId: bindingPlistBundleId
            ) {
             codeSigTrust = plistBindingFailure
             verifiedSignerKind = .none
@@ -1051,11 +1058,11 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         let mainInspectable = !details.isFairPlayEncrypted || details.hasUnencryptedSegments || codeSigTrust.isDisqualifiedFromAppStore || mainHasMissingCS
         let mainSymbolsInspectable = mainInspectable || codeSigTrust != .appleAppStoreVerified
         var unencryptedSymbols: Set<String> = mainSymbolsInspectable ? Set(details.symbols) : []
-        var unencryptedTextStrings: Set<String> = mainInspectable ? Set(details.textStrings) : []
-        var hasUnencryptedBinary = mainInspectable
+        var unencryptedTextStrings: Set<String> = mainSymbolsInspectable ? Set(details.textStrings) : []
+        var hasUnencryptedBinary = mainInspectable || (mainSymbolsInspectable && !details.textStrings.isEmpty)
         var appLinkedDylibs: Set<String> = Set(details.linkedDylibs)
         var appUnencryptedSymbols: Set<String> = mainSymbolsInspectable ? Set(details.symbols) : []
-        var appHasUnencryptedBinary = mainInspectable
+        var appHasUnencryptedBinary = mainInspectable || (mainSymbolsInspectable && !details.textStrings.isEmpty)
         var dynamicLoadingFound = false
         var pathEnumerationFound = false
         
@@ -1122,7 +1129,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             }
         }
         if (channelResult.channel == .appStore || channelResult.channel == .testFlight)
-            && (bundleSigTrust.isDisqualifiedFromAppStore || embeddedHasMissingCS) {
+            && (bundleSigTrust != .appleAppStoreVerified || embeddedHasMissingCS) {
             let downgradeTrust: CodeSignatureTrustDisposition = bundleSigTrust.isDisqualifiedFromAppStore
                 ? bundleSigTrust
                 : .adHocOrUnsigned
@@ -1261,7 +1268,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                 }
             }
             if (channelResult.channel == .appStore || channelResult.channel == .testFlight)
-                && (fwSigTrust.isDisqualifiedFromAppStore || fwHasMissingCS) {
+                && (fwSigTrust != .appleAppStoreVerified || fwHasMissingCS) {
                 let downgradeTrust: CodeSignatureTrustDisposition = fwSigTrust.isDisqualifiedFromAppStore
                     ? fwSigTrust
                     : .adHocOrUnsigned
@@ -1347,6 +1354,11 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
             } else if fwSigTrust != .appleAppStoreVerified {
                 unencryptedSymbols.formUnion(fwDetails.symbols)
                 appUnencryptedSymbols.formUnion(fwDetails.symbols)
+                unencryptedTextStrings.formUnion(fwDetails.textStrings)
+                if !fwDetails.textStrings.isEmpty {
+                    hasUnencryptedBinary = true
+                    appHasUnencryptedBinary = true
+                }
             }
             if fwFinding.evidence.dynamicLoadingPresent { dynamicLoadingFound = true }
             if fwFinding.evidence.pathEnumerationPresent { pathEnumerationFound = true }
@@ -2956,7 +2968,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
         func scanUserDirectory(_ dirURL: URL) {
             let cleanDirPath = IPAPackageScanner.stripTrailingSlashes(dirURL.path)
             let ext = dirURL.pathExtension.lowercased()
-            if ext == "ipa" || ext == "tipa" || ext == "app" || ext == "appex" || ext == "xpc" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
+            if ext == "ipa" || ext == "tipa" || ext == "app" || ext == "appex" || ext == "xpc" || ext == "systemextension" || ext == "framework" || ext == "xcframework" || ext == "bundle" {
                 appendUnique(dirURL, requireSelfSignedCheck: false)
                 return
             }
@@ -3012,7 +3024,7 @@ public final class SecurityPipeline: SecurityScannerEngineProtocol, @unchecked S
                     }
 
                     let isArchiveExt = (fExt == "ipa" || fExt == "tipa")
-                    let isBundleExt = (fExt == "app" || fExt == "appex" || fExt == "xpc" || fExt == "framework" || fExt == "xcframework")
+                    let isBundleExt = (fExt == "app" || fExt == "appex" || fExt == "xpc" || fExt == "systemextension" || fExt == "framework" || fExt == "xcframework")
 
                     if mode == S_IFLNK {
                         if isArchiveExt || (isBundleExt && !insideExtensionlessBundle) {
