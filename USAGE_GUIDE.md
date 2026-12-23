@@ -630,7 +630,7 @@ WQGuard's **`FirmwarePostureEngine`** evaluates the host OS version against 20 c
 | **`CVE-2026-84493`** | `AccessorySetupKit` Bluetooth Privacy Bypass | AccessorySetupKit | **6.5** | iOS 18+ (< 27.2 & 26 < 26.7.2) | iOS 27.2 / 26.7.2 |
 | **`PoC:BookRestore`** | `BookRestore` / `bl_sbx` Arbitrary Overwrite | bookassetd / MobileGestalt | **7.8** | iOS 18+ (< 27.0 & 26 < 26.2) | iOS 27.0 / 26.2 |
 | **`CVE-2026-145459`** | `MobileBackup` SQLite Arbitrary Code Execution 0-Day | MobileBackup / SQLite | **7.8** | All iOS < 27.3.1 (incl. 27.3.0 & 26.x) | iOS 27.3.1 |
-| **`CVE-2026-114015`** | BoringSSL TLS & AirDrop Self-Sender Cert Bypass | BoringSSL / Security / AirDrop | **8.1** | iOS 27 < 27.3.1, 26 < 26.7.5, 18 < 18.7.13 | iOS 27.3.1 / 26.7.5 / 18.7.13 |
+| **`CVE-2026-114015`** | BoringSSL TLS & AirDrop Self-Sender Cert Bypass | BoringSSL / Security / AirDrop | **8.1** | iOS 12+ (< 27.3.1, 26 < 26.7.5, 18 < 18.7.13, iPadOS 17 < 17.7.12) | iOS 27.3.1 / 26.7.5 / 18.7.13 / iPadOS 17.7.12 |
 | **`CVE-2026-145443`** | WebKit iCloud Private Relay Real-IP Leak | WebKit / Private Relay | **6.5** | iOS 15.0 – 27.3.0 | iOS 27.3.1 |
 | **`CVE-2026-132413`** | TCC Authorization Daemon Race Sandbox Escape | TCC / Privacy | **8.4** | iOS 27 < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
 | **`CVE-2026-132466`** | Sandbox & FaceTime Out-of-Bounds Write Escape | Darwin Sandbox / FaceTime | **8.6** | iOS 27 < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
@@ -708,8 +708,9 @@ For users on iOS < 27.2.1 who cannot patch `CVE-2026-111497` or `CVE-2026-112611
 
 ### 4.5 System Services Hardening (AirDrop, Bluetooth, iMessage)
 Users remaining on unpatched iOS releases should configure the following system settings:
-1. **AirDrop Self-Sender Certificate Bypass Hardening (`CVE-2026-114015`)**:
-   - On firmware older than `iOS 27.3.1`, `iOS 26.7.5`, or `iOS 18.7.13`, navigate to **`Settings -> General -> AirDrop`** and select **`Receiving Off`**. Because BoringSSL and `Security.framework` disagree on index-0 signature-stripped leaf certificates, a nearby attacker can impersonate your own Apple Account and bypass **`Contacts Only`**, causing iOS to auto-accept and auto-open AirDrop payloads (such as PDFs) with zero user prompt.
+1. **AirDrop Self-Sender & Zero-CA TLS MITM Hardening (`CVE-2026-114015`)**:
+   - On firmware older than `iOS/iPadOS 27.3.1`, `26.7.5`, `18.7.13`, or `iPadOS 17.7.12`, navigate to **`Settings -> General -> AirDrop`** and select **`Receiving Off`**. Because `libboringssl` and `Security.framework` disagree on index-0 DER-corrupted leaf certificates (dropping index 0 before `SecTrust` evaluation and bypassing even `NSURLSession` `SecTrust` certificate pinning), a nearby attacker can impersonate your own Apple Account and bypass **`Contacts Only`**, causing iOS to auto-accept and auto-open AirDrop payloads (such as PDFs) with zero user prompt.
+   - On untrusted Wi-Fi, disable **`DIRECT` split-tunneling (`Rule` mode)** and route all traffic (`Global` mode) over **`WireGuard`**, **`Shadowsocks-2022` AEAD**, or a proxy client running an independent Go/Rust TLS stack rather than system `SecTrust` outbounds.
 2. **Bluetooth Hardening (`CVE-2026-113964–70`)**:
    - In crowded public transit or airports, turn Bluetooth off via **`Settings -> Bluetooth`** (not Control Center, which leaves proximity daemons active).
 3. **AirPlay & Continuity (`rapportd` UAF)**:

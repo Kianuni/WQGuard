@@ -550,9 +550,11 @@ public final class FirmwarePostureEngine: Sendable {
             )
 
         case .boringSSLCertBypass:
-            // CVE-2026-114015: Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13
+            // CVE-2026-114015: Patched in iOS/iPadOS 27.3.1, 26.7.5, 18.7.13, and iPadOS 17.7.12 (libboringssl bridge introduced in iOS 12+)
             return isExposedBranchMatrix(
                 version: version,
+                minMajor: 12,
+                ios17Patch: SystemOSVersion(major: 17, minor: 7, patch: 12),
                 ios18Patch: SystemOSVersion(major: 18, minor: 7, patch: 13),
                 ios26Patch: SystemOSVersion(major: 26, minor: 7, patch: 5),
                 ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 1),
@@ -608,6 +610,7 @@ public final class FirmwarePostureEngine: Sendable {
     private func isExposedBranchMatrix(
         version: SystemOSVersion,
         minMajor: Int = 0,
+        ios17Patch: SystemOSVersion? = nil,
         ios18Patch: SystemOSVersion? = nil,
         ios26Patch: SystemOSVersion?,
         ios27Patch: SystemOSVersion?,
@@ -635,6 +638,9 @@ public final class FirmwarePostureEngine: Sendable {
         }
         if let p18 = ios18Patch, version.major == 18 {
             return isBelowPatchThreshold(version, target: p18, failSafeOnTargetBeta: failSafeOnTargetBeta)
+        }
+        if let p17 = ios17Patch, version.major == 17 {
+            return isBelowPatchThreshold(version, target: p17, failSafeOnTargetBeta: failSafeOnTargetBeta)
         }
         return true
     }
@@ -1271,13 +1277,13 @@ public final class FirmwarePostureEngine: Sendable {
                 cvssScore: 8.1,
                 severity: .highRisk,
                 affectedDescription: WQLocale.pick(
-                    en: "iOS 27 < 27.3.1, iOS 26 < 26.7.5, and iOS 18 < 18.7.13",
-                    zh: "iOS 27 < 27.3.1、iOS 26 < 26.7.5 及 iOS 18 < 18.7.13"
+                    en: "iOS/iPadOS 27 < 27.3.1, 26 < 26.7.5, 18 < 18.7.13, and iPadOS 17 < 17.7.12 (iOS 12+)",
+                    zh: "iOS/iPadOS 27 < 27.3.1、26 < 26.7.5、18 < 18.7.13 及 iPadOS 17 < 17.7.12（iOS 12+）"
                 ),
-                patchedVersionDescription: "iOS 27.3.1 / iOS 26.7.5 / iOS 18.7.13",
+                patchedVersionDescription: "iOS 27.3.1 / iOS 26.7.5 / iOS 18.7.13 / iPadOS 17.7.12",
                 details: WQLocale.pick(
-                    en: "Parser mismatch between BoringSSL and Security.framework where prepending a signature-stripped malformed leaf certificate at index 0 ahead of a legitimate chain causes BoringSSL to authenticate with the attacker's key while Security skips index 0 and trusts index 1. Enables full TLS MITM and AirDrop sender-identity forgery so nearby attackers appear as your own Apple Account, bypassing 'Contacts Only' to auto-accept and auto-open files (e.g. PDFs). Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13.",
-                    zh: "BoringSSL 与 Security.framework 存在证书链解析不一致缺陷：在真实证书链首位（index 0）拼接剥离签名的畸形叶子证书时，BoringSSL 采用攻击者公钥完成握手，而 Security 静默跳过 index 0 并信任 index 1。除可实施全量 TLS 中间人劫持外，同样影响 AirDrop 隔空投送：近场攻击者可伪造为你本人的 Apple ID 发起自投送，绕过「仅限联系人」免弹窗自动接收并自动打开 PDF 等文件。已于 iOS 27.3.1、iOS 26.7.5 及 iOS 18.7.13 修复。"
+                    en: "Certificate-validation fail-open between libboringssl and Security.framework where prepending a DER-corrupted malformed leaf certificate at index 0 ahead of a genuine chain causes BoringSSL to authenticate with the attacker's key while SecCertificateCreateWithBytes skips index 0 and hands index 1 to SecTrust (bypassing even NSURLSession SecTrust certificate pinning without any root CA installed). Enables zero-CA HTTPS MITM (e.g. mitmproxy --boringfail) and AirDrop self-sender forgery bypassing 'Contacts Only' to auto-accept and auto-open files. Patched in iOS/iPadOS 27.3.1, 26.7.5, 18.7.13, and iPadOS 17.7.12.",
+                    zh: "libboringssl 与 Security.framework 桥接层存在证书校验失效缺陷：在真实证书链首位（index 0）拼接 DER 字段损坏的攻击者叶子证书时，BoringSSL 采用攻击者公钥完成握手，而 SecCertificateCreateWithBytes 静默跳过 index 0 并将 index 1 真实证书链交给 SecTrust（无需安装根证书即可穿透系统 TLS 与常规 NSURLSession SecTrust 证书锁定）。既可用于局域网免证书 HTTPS 劫持，也可伪造本人 Apple ID 绕过隔空投送（AirDrop）「仅限联系人」免弹窗接收并自动打开 PDF。已于 iOS/iPadOS 27.3.1、26.7.5、18.7.13 及 iPadOS 17.7.12 修复。"
                 ),
                 mitigations: [
                     ActionableMitigation(
@@ -1286,8 +1292,8 @@ public final class FirmwarePostureEngine: Sendable {
                             zh: "立即将隔空投送设为「接收关闭」（仅限联系人仍受影响）"
                         ),
                         instructions: WQLocale.pick(
-                            en: "Until updating to iOS 27.3.1 / 26.7.5 / 18.7.13, go to Settings -> General -> AirDrop and select 'Receiving Off' to block zero-click spoofed self-AirDrop auto-accept and PDF auto-open chains.",
-                            zh: "升级至 iOS 27.3.1 / 26.7.5 / 18.7.13 前，请立即前往「设置 -> 通用 -> 隔空投送」勾选「接收关闭」，物理阻断近场伪造自投送免弹窗接收与自动打开 PDF 攻击链。"
+                            en: "Until updating to iOS/iPadOS 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12, go to Settings -> General -> AirDrop and select 'Receiving Off' to block zero-click spoofed self-AirDrop auto-accept and PDF auto-open chains.",
+                            zh: "升级至 iOS/iPadOS 27.3.1 / 26.7.5 / 18.7.13 / 17.7.12 前，请立即前往「设置 -> 通用 -> 隔空投送」勾选「接收关闭」，物理阻断近场伪造自投送免弹窗接收与自动打开 PDF 攻击链。"
                         ),
                         category: .systemSettings,
                         actionUrl: "App-Prefs:root=General&path=AIRDROP_LINK",
@@ -1295,12 +1301,12 @@ public final class FirmwarePostureEngine: Sendable {
                     ),
                     ActionableMitigation(
                         title: WQLocale.pick(
-                            en: "Avoid Untrusted Wi-Fi & Enforce Encrypted Tunnel Transport",
-                            zh: "规避不可信公共 Wi-Fi 并启用端到端加密隧道"
+                            en: "Enforce Global Symmetric-Key Tunnel on Public Wi-Fi (Disable DIRECT Split-Tunneling)",
+                            zh: "公共 Wi-Fi 下切为全局对称密钥隧道（禁用 DIRECT 直连分流）"
                         ),
                         instructions: WQLocale.pick(
-                            en: "Disable Auto-Join on public Wi-Fi networks in Settings -> Wi-Fi and route traffic over a trusted WireGuard/TLS 1.3 encrypted proxy or cellular connection when remaining on unpatched firmware.",
-                            zh: "在「设置 -> 无线局域网」中关闭公共 Wi-Fi 自动加入，未升级固件期间优先使用蜂窝网络或经受信任的加密代理隧道传输数据。"
+                            en: "Disable Auto-Join on public Wi-Fi in Settings -> Wi-Fi or use cellular data. When using a proxy on unpatched firmware, switch from Rule split-tunneling (where DIRECT traffic still uses vulnerable system Network.framework) to Global mode over WireGuard, Shadowsocks-2022 AEAD, or a standalone Go/Rust TLS core rather than system SecTrust outbounds.",
+                            zh: "在「设置 -> 无线局域网」关闭公共 Wi-Fi 自动加入或改用蜂窝网络；未升级固件连不可信 Wi-Fi 时，需将代理从分流模式（国内 DIRECT 直连仍走系统 Network.framework 裸奔）切为全局隧道，并优先选用 WireGuard、Shadowsocks-2022 对称密钥协议或自带独立 Go/Rust TLS 校验栈的出站节点，勿依赖系统 SecTrust 链路。"
                         ),
                         category: .networkProxy,
                         actionUrl: "App-Prefs:root=WIFI",

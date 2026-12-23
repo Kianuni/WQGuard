@@ -574,13 +574,20 @@ final class AuditV141Hotd0gAndAirDropCertBypassTests: XCTestCase {
         XCTAssertFalse(engine.isVulnerable(.hotd0gSandboxEscape, in: SystemOSVersion(major: 27, minor: 4, patch: 0)))
         XCTAssertFalse(engine.isVulnerable(.hotd0gSandboxEscape, in: SystemOSVersion(major: 28, minor: 0, patch: 0)))
 
-        // 2. CVE-2026-114015 emits explicit AirDrop 'Receiving Off' / '接收关闭' zero-click self-AirDrop mitigation in both English and Chinese
+        // 2. CVE-2026-114015 branch boundaries (`minMajor: 12`, `17.7.12`, `18.7.13`, `26.7.5`, `27.3.1`) & AirDrop + Global WireGuard/non-SecTrust mitigations
+        XCTAssertFalse(engine.isVulnerable(.boringSSLCertBypass, in: SystemOSVersion(major: 11, minor: 4, patch: 1)))
+        XCTAssertTrue(engine.isVulnerable(.boringSSLCertBypass, in: SystemOSVersion(major: 12, minor: 0, patch: 0)))
+        XCTAssertTrue(engine.isVulnerable(.boringSSLCertBypass, in: SystemOSVersion(major: 17, minor: 7, patch: 11)))
+        XCTAssertTrue(engine.isVulnerable(.boringSSLCertBypass, in: SystemOSVersion(string: "17.7.12-beta1")!))
+        XCTAssertFalse(engine.isVulnerable(.boringSSLCertBypass, in: SystemOSVersion(major: 17, minor: 7, patch: 12)))
+
         WQLocale.overrideLanguageCode = "en"
         let en27_2 = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 2, patch: 1))
         let en114015 = en27_2.exposedVulnerabilities.first { $0.cveId == .boringSSLCertBypass }
         XCTAssertNotNil(en114015)
         XCTAssertTrue(en114015?.details.contains("AirDrop") == true)
         XCTAssertTrue(en114015?.mitigations.contains { $0.title.contains("Receiving Off") && $0.instructions.contains("AirDrop") } == true)
+        XCTAssertTrue(en114015?.mitigations.contains { $0.instructions.contains("DIRECT") && $0.instructions.contains("WireGuard") } == true)
 
         WQLocale.overrideLanguageCode = "zh-Hans"
         let zh27_2 = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 2, patch: 1))
@@ -588,6 +595,7 @@ final class AuditV141Hotd0gAndAirDropCertBypassTests: XCTestCase {
         XCTAssertNotNil(zh114015)
         XCTAssertTrue(zh114015?.details.contains("AirDrop") == true)
         XCTAssertTrue(zh114015?.mitigations.contains { $0.title.contains("接收关闭") && $0.instructions.contains("隔空投送") } == true)
+        XCTAssertTrue(zh114015?.mitigations.contains { $0.instructions.contains("DIRECT") && $0.instructions.contains("WireGuard") } == true)
 
         // On iOS 27.3.1, CVE-2026-114015 is patched while 0day:hotd0g remains the sole exposed vulnerability
         let zh27_3_1 = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 3, patch: 1))
