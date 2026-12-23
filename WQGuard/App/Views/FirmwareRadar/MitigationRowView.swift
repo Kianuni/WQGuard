@@ -39,7 +39,11 @@ public struct MitigationRowView: View {
             if let urlStr = mitigation.actionUrl, let url = URL(string: urlStr) {
                 Button(action: {
                     #if os(iOS)
-                    UIApplication.shared.open(url)
+                    UIApplication.shared.open(url, options: [:]) { success in
+                        if !success, let fallback = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(fallback)
+                        }
+                    }
                     #endif
                 }) {
                     Text(WQStrings.mitigationConfigureButton)

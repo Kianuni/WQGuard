@@ -122,7 +122,8 @@ final class AuditV140Dec2026ThreatCoverageTests: XCTestCase {
             XCTAssertTrue(engine.isVulnerable(dec21CVE, in: v27_3_1_beta))
             XCTAssertFalse(engine.isVulnerable(dec21CVE, in: v27_3_1))
         }
-        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).overallRiskTier, .safe)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).exposedVulnerabilities.map(\.cveId), [.hotd0gSandboxEscape])
+        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).overallRiskTier, .highRisk)
 
         // Anchored UA/OS version parsing, Rapid Security Response `(a)`, extended prerelease delimiters, and fail-safe 27.0-beta
         let uaParsed = try XCTUnwrap(SystemOSVersion(string: "Mozilla/5.0 Agent/29.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X)"))
@@ -135,7 +136,7 @@ final class AuditV140Dec2026ThreatCoverageTests: XCTestCase {
         XCTAssertEqual(rsrParsed.minor, 3)
         XCTAssertEqual(rsrParsed.patch, 1)
         XCTAssertNil(rsrParsed.prerelease)
-        XCTAssertEqual(engine.evaluate(osVersion: rsrParsed).exposedCount, 0)
+        XCTAssertEqual(engine.evaluate(osVersion: rsrParsed).exposedVulnerabilities.map(\.cveId), [.hotd0gSandboxEscape])
 
         for preRaw in ["27.3.1+b1", "27.3.1~beta2", "27.0-beta1", "27.0.0~alpha1"] {
             let preVer = try XCTUnwrap(SystemOSVersion(string: preRaw), "Expected to parse \(preRaw)")

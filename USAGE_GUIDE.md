@@ -1,6 +1,6 @@
 # WQGuard Technical Architecture, Exploit Deep Dive & Reference Manual
 
-> **Document Version**: 1.4.0  
+> **Document Version**: 1.4.1  
 > **Target Systems**: iOS 26.2+ / iOS 27.x, macOS Darwin 24.x+ (Host Tooling)  
 > **Security Baseline**: 100% Read-Only Inspection, Zero-Modification & Strict Zero-Trust Sideload Policy  
 > **Classification**: Technical Architecture, Vulnerability Anatomy & Threat Catalog  
@@ -24,7 +24,7 @@
    - [2.5 Detection of Unauthorized Bundle Registrations & Container Hijacking](#25-detection-of-unauthorized-bundle-registrations--container-hijacking)
 3. [Complete Threat Indicator Reference Catalog](#3-complete-threat-indicator-reference-catalog)
    - [3.1 Core Container Manager Indicators (CM-01 through CM-07)](#31-core-container-manager-indicators-cm-01-through-cm-07)
-   - [3.2 Expanded Threat Signatures (EXP-01 through EXP-14)](#32-expanded-threat-signatures-exp-01-through-exp-14)
+   - [3.2 Expanded Threat Signatures (EXP-01 through EXP-15)](#32-expanded-threat-signatures-exp-01-through-exp-15)
    - [3.3 Comprehensive Threat Signature Matrix](#33-comprehensive-threat-signature-matrix)
 4. [Firmware CVE Exposure Radar & Non-Upgrade Posture Mitigations](#4-firmware-cve-exposure-radar--non-upgrade-posture-mitigations)
    - [4.1 2026 Firmware CVE Exposure Radar Matrix](#41-2026-firmware-cve-exposure-radar-matrix)
@@ -74,7 +74,7 @@ To prevent arbitrary apps from accessing another developer's shared container, A
 #### The Impossibility Invariant
 `containermanagerd` strictly checks whether the client's code signing credentials include the requested group identifier before performing any container operation. An application lacking `com.apple.security.application-groups` **is physically rejected by containermanagerd with error -1**.
 
-Therefore, after checking App-Group-independent APFS inode enumeration syscalls (`fsgetpath` / `CM-05`), inline ARM64 `svc #0x80` direct syscalls (`INSN_ARM64_SVC_0X80`), standalone 2026 exploit primitives (`CVE-2026-65339` `audiomxd`, `BookRestore` / `bl_sbx`, `MobileGestalt` tampering), and bundle-level threats, WQGuard's **Layer 1 Gating Engine** fast-paths any binary lacking `com.apple.security.application-groups` (and lacking standalone exploit signatures) as `RiskTier.safe` in constant time ($O(1)$ fast-path), eliminating false alarms for benign applications.
+Therefore, after checking App-Group-independent APFS inode enumeration syscalls (`fsgetpath` / `CM-05`), inline ARM64 `svc #0x80` direct syscalls (`INSN_ARM64_SVC_0X80`), standalone 2026 exploit primitives (`0day:hotd0g` `siriactionsd` / `VoiceShortcuts` & `PhotosFileProvider` bookmark escape, `CVE-2026-65339` `audiomxd`, `BookRestore` / `bl_sbx`, `MobileGestalt` tampering, `CVE-2026-145459` SQLite/`MobileBackup`, `CVE-2026-132413` private TCC SPI), and bundle-level threats, WQGuard's **Layer 1 Gating Engine** fast-paths any binary lacking `com.apple.security.application-groups` (and lacking standalone exploit signatures) as `RiskTier.safe` in constant time ($O(1)$ fast-path), eliminating false alarms for benign applications.
 
 #### WQGuard Native App Group Declarations
 In WQGuard's own deployment architecture:
@@ -447,7 +447,7 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 
 ---
 
-### 3.2 Expanded Threat Signatures (EXP-01 through EXP-12)
+### 3.2 Expanded Threat Signatures (EXP-01 through EXP-15)
 
 #### `EXP-01`: Private Apple Photos Framework Linkage
 - **Identifier**: `EXP-01:PhotosFramework`
@@ -557,7 +557,7 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 - **Detection Layer**: Layer 1 Entitlements, Layer 2 Mach-O & Embedded SQLite Scanner, and Layer 3 Container / MobileBackup Forensics (UTF-8, UTF-16LE, UTF-16BE B-Tree leaf & overflow page reconstruction + `-wal` / `-journal` overlay correlation)
 - **Technical Description**: Reconstructs SQLite 3 table/index leaf and multi-page overflow records (including uncommitted WAL frames, rollback journals, and hashed `<BackupDir>/<2-hex>/<40-hex>` SHA-1 MobileBackup objects) to flag binary `fts3_tokenizer(...)` 2-arg pointer overrides, `load_extension(...)` calls, `ATTACH DATABASE` escapes targeting `/var/db/TCC/TCC.db` or system paths, trigger-driven `MobileGestalt` / `CloudConfigurationDetails.plist` tampering, embedded `Manifest.db` domain/traversal hijacks, weaponized `BookRestore` (`ZBLDOWNLOADINFO` / `ZBKLIBRARYASSET`) out-of-container overwrite seeds, and unauthorized `MobileBackup.framework` / `MBManager` / `com.apple.mobilebackupd` linkage or `com.apple.private.mobilebackup*` entitlements while preserving zero false positives on genuine Finder/iTunes iPhone backups.
 - **Exploit Path**: Exploits SQLite memory corruption (`CVE-2026-145459`) or privileged `backupd` / `bookassetd` SQLite ingestion to achieve code execution or arbitrary system file overwrites outside the app sandbox.
-- **Remediation**: Reject packages bundling weaponized SQLite seeds or `Manifest.db` payloads, disable untrusted local Wi-Fi backup sync, and upgrade to iOS 27.3+ / 26.7.4+ / 18.7.13+.
+- **Remediation**: Reject packages bundling weaponized SQLite seeds or `Manifest.db` payloads, disable untrusted local Wi-Fi backup sync, and upgrade to iOS 27.3.1+.
 
 #### `EXP-14`: Private `TCC.framework` Mutation SPI & `tccd` Race Bypass (`CVE-2026-132413`)
 - **Identifier**: `CVE-2026-132413` (`DYLIB_TCC_PRIVATE`, `SYM_TCC_ACCESS_SET_BUNDLE`, `SYM_TCC_ACCESS_SET_PATH`, `SYM_TCC_ACCESS_OVERRIDE`, `SYM_TCC_ACCESS_RESET`, `XPC_TCCD_SERVICE`)
@@ -566,6 +566,14 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 - **Technical Description**: Flags unauthorized linkage or dynamic resolution against `/System/Library/PrivateFrameworks/TCC.framework/TCC`, private TCC database mutation APIs (`TCCAccessSetForBundleId`, `TCCAccessSetForPath`, `TCCAccessOverride`, `TCCAccessReset`), direct `com.apple.tccd` / `com.apple.tccd.system` XPC endpoints, or non-Apple `com.apple.private.tcc.manager*` / `com.apple.private.tcc.allow*` entitlements.
 - **Exploit Path**: Abuses `tccd` client-identity race conditions (`CVE-2026-132413`) or private TCC mutation SPIs to self-grant microphone, camera, photos, or address-book permissions silently.
 - **Remediation**: Uninstall offending binaries immediately and audit all privacy grants under `Settings -> Privacy & Security`.
+
+#### `EXP-15`: `siriactionsd` / `VoiceShortcuts` & `PhotosFileProvider` Cross-Sandbox Escape (`0day:hotd0g`)
+- **Identifier**: `0day:hotd0g` (`DYLIB_HOTD0G_VOICESHORTCUTS`, `SYM_HOTD0G_RESOLVE_BOOKMARK`, `SYM_HOTD0G_VC_XPC_INTERFACE`, `SYM_HOTD0G_VC_ACCESS_WRAPPER`, `XPC_HOTD0G_VOICESHORTCUTS`, `XPC_HOTD0G_SIRIACTIONSD`, `STR_HOTD0G_PHOTOS_FILEPROVIDER`, `STR_HOTD0G_LOCALSTORAGE_PROVIDER`, `TUPLE_HOTD0G_XPC_BOOKMARK_TOKEN`)
+- **Severity**: `HIGH` (`RiskTier.highRisk`)
+- **Detection Layer**: Layer 1 Entitlements & Layer 2 Static/Dynamic/Behavioral Scanner (App-Group-independent pre-gating across main binary, embedded `.framework`/`.dylib`, `.appex`, and cross-binary bundle aggregation)
+- **Technical Description**: Detects private `VoiceShortcuts.framework` linkage or dynamic loading, direct `com.apple.siri.VoiceShortcuts.xpc` / `siriactionsd` Mach service targeting, unauthenticated `resolveBookmarkData:completion:` / `VCVoiceShortcutManagerXPCInterface` / `VCVoiceShortcutManagerAccessWrapper` symbols or selectors (including two-stage `dlsym` -> Objective-C runtime resolution), forged `fp:/.../` FileProvider bookmark records targeting `com.apple.mobileslideshow.PhotosFileProvider` or `com.apple.FileProvider.LocalStorage` (including spaces and binary `"book"` records), restricted `com.apple.private.voiceshortcuts*` / `com.apple.private.siri.voiceshortcuts*` entitlements (ignoring inactive empty TestFlight array placeholders), and the string-obfuscated `XPC Mach Connector + Bookmark/syscall/FPSandboxingURLWrapper + sandbox_extension_consume` behavioral tuple while preserving zero false positives on Apple Shortcuts/Siri and benign `AppIntents`, `FileProvider`, or `PhotosUI` apps.
+- **Exploit Path**: Exploits a missing `allowFileBookmarksAccess` authorization check in `siriactionsd` chained with `PhotosFileProvider` path traversal and `FileProvider.LocalStorage` `fid=<inode>` resolution (`0day:hotd0g`, unpatched through iOS 27.3.1+ and requiring zero App Groups) to mint read-write Seatbelt tokens for other apps' data containers, `Media`, and `Library`.
+- **Remediation**: Block installation and uninstall immediately; reboot the device to revoke active kernel sandbox extension tokens.
 
 ---
 
@@ -594,6 +602,7 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 | **`EXP-12`** | `CVE-2026-84493` (`AccessorySetupKitBypass`) | `HIGH` | `highRisk` | L1 / L2 | Silent Bluetooth pairing TCC bypass (incl. `.appex`) |
 | **`EXP-13`** | `CVE-2026-145459` (SQLite B-Tree/WAL & `MobileBackup`) | `HIGH` | `highRisk` | L1 / L2 / L3 | SQLite `fts3_tokenizer` / `ATTACH` / `Manifest.db` & `BookRestore` SQLite seeds |
 | **`EXP-14`** | `CVE-2026-132413` (`TCC.framework` SPI & `tccd`) | `HIGH` | `highRisk` | L1 / L2 | Private TCC mutation SPI & `tccd` race authorization bypass |
+| **`EXP-15`** | `0day:hotd0g` (`VoiceShortcuts` / `siriactionsd` / `PhotosFileProvider`) | `HIGH` | `highRisk` | L1 / L2 | Unpatched 0-day cross-container bookmark sandbox escape (zero App Groups) |
 
 ---
 
@@ -601,7 +610,7 @@ By correlating `CSStore2` cache entries with physical `.com.apple.mobile_contain
 
 Many iOS power users and security researchers intentionally stay on older firmware versions (e.g., iOS 26.x or iOS 27.0–27.2) for TrollStore compatibility, MobileGestalt exploration, or jailbreak research. Upgrading to the latest iOS release is not an option for these users.
 
-WQGuard's **`FirmwarePostureEngine`** evaluates the host OS version against 19 confirmed 2026 iOS vulnerabilities and delivers **actionable non-upgrade mitigations**.
+WQGuard's **`FirmwarePostureEngine`** evaluates the host OS version against 20 confirmed 2026 iOS vulnerabilities and delivers **actionable non-upgrade mitigations**.
 
 ### 4.1 2026 Firmware CVE Exposure Radar Matrix
 
@@ -620,12 +629,13 @@ WQGuard's **`FirmwarePostureEngine`** evaluates the host OS version against 19 c
 | **`CVE-2026-113897`** | WebKit GPU & WebContent Sandbox Escape | WebKit / GPU Process | **8.8** | iOS < 27.2 & 26 < 26.7.2 | iOS 27.2 / 26.7.2 |
 | **`CVE-2026-84493`** | `AccessorySetupKit` Bluetooth Privacy Bypass | AccessorySetupKit | **6.5** | iOS 18+ (< 27.2 & 26 < 26.7.2) | iOS 27.2 / 26.7.2 |
 | **`PoC:BookRestore`** | `BookRestore` / `bl_sbx` Arbitrary Overwrite | bookassetd / MobileGestalt | **7.8** | iOS 18+ (< 27.0 & 26 < 26.2) | iOS 27.0 / 26.2 |
-| **`CVE-2026-145459`** | SQLite Memory Corruption & Backup Escape | SQLite / MobileBackup | **8.8** | iOS < 27.3, 26 < 26.7.4, 18 < 18.7.13 | iOS 27.3 / 26.7.4 / 18.7.13 |
-| **`CVE-2026-114015`** | WebKit Zero-Click Memory Corruption 0-day | WebKit / JavaScriptCore | **8.8** | iOS < 27.3.1, 26 < 26.7.5, 18 < 18.7.13 | iOS 27.3.1 / 26.7.5 / 18.7.13 |
-| **`CVE-2026-145443`** | Kernel IOMobileFrameBuffer Privilege Escalation | XNU / IOMobileFrameBuffer | **8.6** | iOS < 27.3.1 & 26 < 26.7.5 | iOS 27.3.1 / 26.7.5 |
-| **`CVE-2026-132413`** | `tccd` Race Condition Privacy TCC Bypass | TCC / Privacy | **7.8** | iOS < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
-| **`CVE-2026-132466`** | ImageIO EXR / TIFF Out-of-Bounds Write | ImageIO / BlastDoor | **8.8** | iOS < 27.3, 26 < 26.7.4, 18 < 18.7.13 | iOS 27.3 / 26.7.4 / 18.7.13 |
-| **`CVE-2026-113928`** | CFNetwork HTTP/3 Alt-Svc Memory Corruption | CFNetwork / QUIC | **8.2** | iOS < 27.3.1 & 26 < 26.7.5 | iOS 27.3.1 / 26.7.5 |
+| **`CVE-2026-145459`** | `MobileBackup` SQLite Arbitrary Code Execution 0-Day | MobileBackup / SQLite | **7.8** | All iOS < 27.3.1 (incl. 27.3.0 & 26.x) | iOS 27.3.1 |
+| **`CVE-2026-114015`** | BoringSSL TLS & AirDrop Self-Sender Cert Bypass | BoringSSL / Security / AirDrop | **8.1** | iOS 27 < 27.3.1, 26 < 26.7.5, 18 < 18.7.13 | iOS 27.3.1 / 26.7.5 / 18.7.13 |
+| **`CVE-2026-145443`** | WebKit iCloud Private Relay Real-IP Leak | WebKit / Private Relay | **6.5** | iOS 15.0 – 27.3.0 | iOS 27.3.1 |
+| **`CVE-2026-132413`** | TCC Authorization Daemon Race Sandbox Escape | TCC / Privacy | **8.4** | iOS 27 < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
+| **`CVE-2026-132466`** | Sandbox & FaceTime Out-of-Bounds Write Escape | Darwin Sandbox / FaceTime | **8.6** | iOS 27 < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
+| **`CVE-2026-113928`** | APFS Kernel Integer Overflow & Memory Corruption | APFS / XNU Kernel | **7.8** | iOS 27 < 27.3 & 26 < 26.7.4 | iOS 27.3 / 26.7.4 |
+| **`0day:hotd0g`** | `siriactionsd` / `VoiceShortcuts` & `PhotosFileProvider` Escape | siriactionsd / FileProvider | **8.6** | iOS 15.0 – 27.3.x (incl. 27.3.1+ & 26.x / 18.x) | **Unpatched in iOS 27.3.1+ (0-day PoC)** |
 
 ---
 
@@ -637,7 +647,7 @@ WQGuard provides ready-to-import shield profiles across **Surge (`.sgmodule`), S
 ```ini
 #!name=WQGuard · Brotli Downgrade Shield / 防溢出降级护盾 (CVE-2026-111497)
 #!desc=Mitigates unpatched iOS 26.x / 27.0–27.2.0 libbrotli heap OOB write (CVE-2026-111497 / HTTP2Shell, CVSS 9.2) by stripping br in Accept-Encoding & blocking unsolicited br responses; 16 Apple/banking exclusions. | 针对未修复 libbrotli 堆越界写漏洞，剥离 br 压缩声明并拦截强推响应；内置 16 项苹果与网银负向排除。
-#!version=1.4.0
+#!version=1.4.1
 #!category=Security / 安全防护
 #!arguments=EXTRA_MITM_HOSTS:*.example.invalid
 #!arguments-desc=Extra hostnames/wildcards for Brotli downgrade protection (set * to cover all Safari/WebView domains; Apple & banking domains remain excluded). | 可追加高风险自定义域名（填 * 可覆盖全站流量，内置排除列表保障苹果与网银不受影响）。
@@ -698,16 +708,18 @@ For users on iOS < 27.2.1 who cannot patch `CVE-2026-111497` or `CVE-2026-112611
 
 ### 4.5 System Services Hardening (AirDrop, Bluetooth, iMessage)
 Users remaining on unpatched iOS releases should configure the following system settings:
-1. **Bluetooth Hardening (`CVE-2026-113964–70`)**:
+1. **AirDrop Self-Sender Certificate Bypass Hardening (`CVE-2026-114015`)**:
+   - On firmware older than `iOS 27.3.1`, `iOS 26.7.5`, or `iOS 18.7.13`, navigate to **`Settings -> General -> AirDrop`** and select **`Receiving Off`**. Because BoringSSL and `Security.framework` disagree on index-0 signature-stripped leaf certificates, a nearby attacker can impersonate your own Apple Account and bypass **`Contacts Only`**, causing iOS to auto-accept and auto-open AirDrop payloads (such as PDFs) with zero user prompt.
+2. **Bluetooth Hardening (`CVE-2026-113964–70`)**:
    - In crowded public transit or airports, turn Bluetooth off via **`Settings -> Bluetooth`** (not Control Center, which leaves proximity daemons active).
-2. **AirPlay & Continuity (`rapportd` UAF)**:
+3. **AirPlay & Continuity (`rapportd` UAF)**:
    - Navigate to `Settings -> General -> AirPlay & Continuity`.
    - Set **"Automatically AirPlay to TVs"** to **Never**.
-3. **iMessage Blastdoor Defense (`CVE-2026-113960/1`)**:
+4. **iMessage Blastdoor Defense (`CVE-2026-113960/1`)**:
    - Navigate to `Settings -> Messages`.
    - Enable **"Filter Unknown Senders"**.
    - Do not share sensitive recovery keys in group messages.
-4. **Messenger Auto-Download Hardening (`CVE-2026-112611` PDF OOB)**:
+5. **Messenger Auto-Download Hardening (`CVE-2026-112611` PDF OOB)**:
    - **Telegram**: `Settings -> Data and Storage -> Automatic media download -> When connected to Wi-Fi / Cellular` -> Disable Files and Documents.
    - **WeChat**: `Settings -> General -> Photos, Videos, Files & Calls` -> Disable Auto-Download.
 
@@ -734,9 +746,13 @@ OPTIONS:
         Inspect AppGroup container directory using ContainerScanner.
 
   -r, --firmware-radar [os_version]
-        Evaluate OS version against 13 2026 CVEs (e.g., Photos bypass,
-        Brotli OOB RCE, worse_query 0day) using FirmwarePostureEngine.
+        Evaluate OS version against 20 2026 CVEs (e.g., Photos bypass,
+        Brotli OOB RCE, worse_query & hotd0g 0days) using FirmwarePostureEngine.
         If os_version is omitted, current device OS version is used.
+
+  --os-version <version>
+        Explicitly set target iOS version for --firmware-radar or CSStore2
+        layout selection (e.g., 26.7.4, 27.3.1).
 
   --export-surge <path>
         Export WQGuard-Brotli-Shield.sgmodule with 16 negative exclusions

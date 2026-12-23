@@ -382,9 +382,12 @@ public final class WhitelistEngine: @unchecked Sendable {
         if sig.hasPrefix("MobileGestaltTamper:")
             || sig.hasPrefix("BookRestore:")
             || sig.hasPrefix("CVE-2026-")
+            || sig.hasPrefix("0day:hotd0g:")
             || sig.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
             || sig.hasPrefix(IOCTokenArmor.tMobileBackupPrivPrefix)
             || sig.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
+            || sig.hasPrefix(IOCTokenArmor.tVoiceShortcutsPrivPrefix)
+            || sig.hasPrefix(IOCTokenArmor.tSiriVoiceShortcutsPrefix)
             || sig.hasPrefix("com.apple.private.photos.")
             || (sig.hasPrefix("UIBackgroundModes(") && sig.hasSuffix("+\(IOCTokenArmor.tUIPasteboard)")) {
             return true

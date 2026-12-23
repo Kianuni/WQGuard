@@ -189,6 +189,8 @@ public struct InstalledAppRegistryRecord: Codable, Sendable, Equatable, Identifi
             let allowsEmptyPlaceholderAsInactive = k.hasPrefix(IOCTokenArmor.tTCCPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tMobileBackupPrivPrefix)
                 || k.hasPrefix(IOCTokenArmor.tBackupdPrivPrefix)
+                || k.hasPrefix(IOCTokenArmor.tVoiceShortcutsPrivPrefix)
+                || k.hasPrefix(IOCTokenArmor.tSiriVoiceShortcutsPrefix)
                 || k.hasPrefix(ExpandedThreatCatalog.photosEntitlementPrefix)
                 || k == ExpandedThreatCatalog.photosBourgeoisieEntitlement
                 || collectionCapableEscapeKeys.contains(k)
@@ -2218,7 +2220,9 @@ public final class InstalledAppRegistryScanner: @unchecked Sendable {
         "com.apple.private.MobileGestalt",
         "com.apple.private.accessorysetupkit",
         IOCTokenArmor.tMobileBackupPrivPrefix,
-        IOCTokenArmor.tBackupdPrivPrefix
+        IOCTokenArmor.tBackupdPrivPrefix,
+        IOCTokenArmor.tVoiceShortcutsPrivPrefix,
+        IOCTokenArmor.tSiriVoiceShortcutsPrefix
     ]
 
     internal static func matchesRestricted2026PrivateEntitlementPrefix(_ key: String) -> Bool {

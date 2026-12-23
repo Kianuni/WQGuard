@@ -174,7 +174,7 @@ final class AdversarialV130Round6SystemIOTests: XCTestCase {
             let report = FirmwarePostureEngine.shared.evaluate(osVersion: v)
             XCTAssertEqual(report.overallRiskTier, .highRisk, "\(s.debugDescription) parsed as \(v) must be .highRisk")
             XCTAssertTrue(isExposed(.worseQuery0day, report), "\(s.debugDescription) must expose worse_query")
-            XCTAssertEqual(report.totalEvaluated, 19)
+            XCTAssertEqual(report.totalEvaluated, 20)
         }
 
         // 27.3 beta 2 / RC / GM and later are patched for worse_query.
@@ -224,7 +224,8 @@ final class AdversarialV130Round6SystemIOTests: XCTestCase {
             ("--firmware-radar=26.07.3", 1),
             ("--firmware-radar=27.2.1.4", 1),
             ("--firmware-radar=28.0", 0),
-            ("--firmware-radar=27.3.1", 0),
+            ("--firmware-radar=27.4.0", 0),
+            ("--firmware-radar=27.3.1", 1),
             ("--firmware-radar=27", 2),
             ("--firmware-radar=27.", 2),
             ("--firmware-radar=\u{FF12}\u{FF17}.\u{FF13}", 2),
@@ -615,7 +616,7 @@ final class AdversarialV130Round6SystemIOTests: XCTestCase {
     }
 
     func test_r6_concurrency_parallelCLIFirmwareRuns_deterministicExitCodes() async throws {
-        let versions: [(String, Int32)] = [("27.2.1", 1), ("28.1", 0), ("27", 2), ("26.7.3", 1), ("27.3.2", 0)]
+        let versions: [(String, Int32)] = [("27.2.1", 1), ("28.1", 0), ("27", 2), ("26.7.3", 1), ("27.4.0", 0)]
         let results = try await withThrowingTaskGroup(of: (String, Int32, Int32).self) { group in
             for round in 0..<8 {
                 for (v, expected) in versions {

@@ -460,60 +460,60 @@ final class AdversarialM6Challenger2Tests: XCTestCase {
     func test_T5_firmwarePosture_boundaryEvaluations_allBranches_includingFutureAndLegacy() {
         let engine = FirmwarePostureEngine.shared
 
-        // 13a. Legacy iOS 25 (e.g. 25.9.9): worseQuery 0day is not active (<26), all 18 other CVEs are exposed
+        // 13a. Legacy iOS 25 (e.g. 25.9.9): worseQuery 0day is not active (<26), all 19 other CVEs are exposed
         let v25 = SystemOSVersion(major: 25, minor: 9, patch: 9)
         let rep25 = engine.evaluate(osVersion: v25)
         XCTAssertFalse(engine.isVulnerable(.worseQuery0day, in: v25))
-        XCTAssertEqual(rep25.totalEvaluated, 19)
-        XCTAssertEqual(rep25.exposedCount, 18, "iOS 25 must expose exactly 18 vulnerabilities")
+        XCTAssertEqual(rep25.totalEvaluated, 20)
+        XCTAssertEqual(rep25.exposedCount, 19, "iOS 25 must expose exactly 19 vulnerabilities")
         XCTAssertEqual(rep25.overallRiskTier, .highRisk)
 
-        // 13a-2. Early iOS 26 progression: 26.0.0 -> 19, 26.2.0 -> 18, 26.3.0 -> 17
-        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0, patch: 0)).exposedCount, 19)
-        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 2, patch: 0)).exposedCount, 18)
-        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 3, patch: 0)).exposedCount, 17)
+        // 13a-2. Early iOS 26 progression: 26.0.0 -> 20, 26.2.0 -> 19, 26.3.0 -> 18
+        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0, patch: 0)).exposedCount, 20)
+        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 2, patch: 0)).exposedCount, 19)
+        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 3, patch: 0)).exposedCount, 18)
 
-        // 13b. iOS 26.7.0: 16 exposed; iOS 26.7.1: coreGraphics2D patched -> 15 exposed
+        // 13b. iOS 26.7.0: 17 exposed; iOS 26.7.1: coreGraphics2D patched -> 16 exposed
         let v26_0 = SystemOSVersion(major: 26, minor: 7, patch: 0)
-        XCTAssertEqual(engine.evaluate(osVersion: v26_0).exposedCount, 16)
+        XCTAssertEqual(engine.evaluate(osVersion: v26_0).exposedCount, 17)
         let v26_1 = SystemOSVersion(major: 26, minor: 7, patch: 1)
         XCTAssertFalse(engine.isVulnerable(.coreGraphics2D, in: v26_1))
-        XCTAssertEqual(engine.evaluate(osVersion: v26_1).exposedCount, 15)
+        XCTAssertEqual(engine.evaluate(osVersion: v26_1).exposedCount, 16)
 
-        // 13c. iOS 26.7.2: coreGraphics2D + photosBypass, coreGraphicsPDF, webkitSandboxEscape, accessorySetupBluetooth patched -> 11 exposed
+        // 13c. iOS 26.7.2: coreGraphics2D + photosBypass, coreGraphicsPDF, webkitSandboxEscape, accessorySetupBluetooth patched -> 12 exposed
         let v26_2 = SystemOSVersion(major: 26, minor: 7, patch: 2)
-        XCTAssertEqual(engine.evaluate(osVersion: v26_2).exposedCount, 11)
+        XCTAssertEqual(engine.evaluate(osVersion: v26_2).exposedCount, 12)
 
-        // 13d. iOS 26.7.3: 7 exposed; 26.7.4: 4 exposed; 26.7.5: 3 exposed
+        // 13d. iOS 26.7.3: 8 exposed; 26.7.4: 5 exposed; 26.7.5: 4 exposed
         let v26_3 = SystemOSVersion(major: 26, minor: 7, patch: 3)
-        XCTAssertEqual(engine.evaluate(osVersion: v26_3).exposedCount, 7)
+        XCTAssertEqual(engine.evaluate(osVersion: v26_3).exposedCount, 8)
         XCTAssertTrue(engine.isVulnerable(.worseQuery0day, in: v26_3))
         XCTAssertFalse(engine.isVulnerable(.coreGraphics2D, in: v26_3))
-        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 7, patch: 4)).exposedCount, 4)
-        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 7, patch: 5)).exposedCount, 3)
+        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 7, patch: 4)).exposedCount, 5)
+        XCTAssertEqual(engine.evaluate(osVersion: SystemOSVersion(major: 26, minor: 7, patch: 5)).exposedCount, 4)
 
-        // 13e. iOS 27.0.0: coreGraphics2D, audioMxdBypass, dyldZeroDay, bookRestoreEscape patched; 15 others exposed
+        // 13e. iOS 27.0.0: coreGraphics2D, audioMxdBypass, dyldZeroDay, bookRestoreEscape patched; 16 others exposed
         let v27_0 = SystemOSVersion(major: 27, minor: 0, patch: 0)
         XCTAssertFalse(engine.isVulnerable(.coreGraphics2D, in: v27_0))
-        XCTAssertEqual(engine.evaluate(osVersion: v27_0).exposedCount, 15)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_0).exposedCount, 16)
 
-        // 13f. iOS 27.2.0: photosBypass, coreGraphicsPDF, webkitSandboxEscape, accessorySetupBluetooth patched -> 11 exposed
+        // 13f. iOS 27.2.0: photosBypass, coreGraphicsPDF, webkitSandboxEscape, accessorySetupBluetooth patched -> 12 exposed
         let v27_2_0 = SystemOSVersion(major: 27, minor: 2, patch: 0)
-        XCTAssertEqual(engine.evaluate(osVersion: v27_2_0).exposedCount, 11)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_2_0).exposedCount, 12)
 
-        // 13g. iOS 27.2.1: worseQuery + 6 Dec 2026 CVEs -> 7 exposed
+        // 13g. iOS 27.2.1: worseQuery + 6 Dec 2026 CVEs + 0day:hotd0g -> 8 exposed
         let v27_2_1 = SystemOSVersion(major: 27, minor: 2, patch: 1)
-        XCTAssertEqual(engine.evaluate(osVersion: v27_2_1).exposedCount, 7)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_2_1).exposedCount, 8)
 
-        // 13h. iOS 27.3.0: Dec 14 CVEs + worseQuery patched, 3 Dec 21 CVEs remain exposed; iOS 27.3.1 & 28.0.0 -> 0 exposed (.safe)
+        // 13h. iOS 27.3.0: 4 exposed (3 Dec 21 CVEs + 0day:hotd0g); iOS 27.3.1: 1 exposed (0day:hotd0g); iOS 28.0.0: 0 exposed (.safe)
         let v27_3_0 = SystemOSVersion(major: 27, minor: 3, patch: 0)
         XCTAssertFalse(engine.isVulnerable(.worseQuery0day, in: v27_3_0))
-        XCTAssertEqual(engine.evaluate(osVersion: v27_3_0).exposedCount, 3)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_3_0).exposedCount, 4)
         XCTAssertEqual(engine.evaluate(osVersion: v27_3_0).overallRiskTier, .highRisk)
 
         let v27_3_1 = SystemOSVersion(major: 27, minor: 3, patch: 1)
-        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).exposedCount, 0)
-        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).overallRiskTier, .safe)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).exposedCount, 1)
+        XCTAssertEqual(engine.evaluate(osVersion: v27_3_1).overallRiskTier, .highRisk)
 
         let v28 = SystemOSVersion(major: 28, minor: 0, patch: 0)
         XCTAssertFalse(engine.isVulnerable(.worseQuery0day, in: v28))

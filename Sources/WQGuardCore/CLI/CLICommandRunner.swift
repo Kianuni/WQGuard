@@ -890,6 +890,7 @@ public enum CLICommandRunner: Sendable {
                 let scoreStr = vuln.cvssScore.map { String(format: "%.1f", $0) } ?? "N/A"
                 lines.append("• [\(vuln.cveId.rawValue)] \(ReportGenerator.shared.plain(vuln.name)) (CVSS \(scoreStr) - \(vuln.severity.rawValue))")
                 lines.append("  Subsystem: \(ReportGenerator.shared.plain(vuln.subsystem))")
+                lines.append("  Affected: \(ReportGenerator.shared.plain(vuln.affectedDescription)) | Patched: \(ReportGenerator.shared.plain(vuln.patchedVersionDescription))")
                 lines.append("  Details: \(ReportGenerator.shared.plain(vuln.details))")
             }
             lines.append("--------------------------------------------------------------------------------")
@@ -926,7 +927,8 @@ public enum CLICommandRunner: Sendable {
             let status = isExposed ? "⚠️ EXPOSED" : "✅ PATCHED"
             let safeName = ReportGenerator.shared.escapeMarkdownCell(vuln.name)
             let safeSubsystem = ReportGenerator.shared.escapeMarkdownCell(vuln.subsystem)
-            lines.append("| `\(vuln.cveId.rawValue)` | \(safeName) | \(safeSubsystem) | \(vuln.severity.rawValue) | \(status) |")
+            let safePatched = ReportGenerator.shared.escapeMarkdownCell(vuln.patchedVersionDescription)
+            lines.append("| `\(vuln.cveId.rawValue)` | \(safeName) | \(safeSubsystem) | \(vuln.severity.rawValue) | \(status) (\(safePatched)) |")
         }
         if !report.actionableMitigations.isEmpty {
             lines.append("")

@@ -242,7 +242,7 @@ final class AdversarialV130Round9PipelineSystemTests: XCTestCase {
 
     func test_r9_cliScopedWhitelistRestoration_andFirmwareRadarOutputSanitization() async throws {
         // 1. CLI --whitelist must be scoped to the single invocation and cleaned up via defer
-        let res = try await runCLIInProcess(["--whitelist", "com.r9.ephemeral.cli", "--firmware-radar=27.3.1"])
+        let res = try await runCLIInProcess(["--whitelist", "com.r9.ephemeral.cli", "--firmware-radar=28.0"])
         XCTAssertEqual(res.code, 0)
         XCTAssertNil(
             WhitelistEngine.shared.tool(named: "CLI-Whitelist-com.r9.ephemeral.cli"),
@@ -646,12 +646,18 @@ final class AdversarialV130Round9PipelineSystemTests: XCTestCase {
     // MARK: - 11. Firmware Rapid Security Response (a)/(b) & CLI Scan Target Routing (.tipa / .app / Mach-O / Non-Mach-O)
 
     func test_r9_firmwareRapidSecurityResponse_andCLIScanRoutingOnTipaAppMachOAndRegularFile() async throws {
-        // 1. Apple post-GA Rapid Security Response suffixes "(a)" / "(b)" on patched iOS 27.3.1 must evaluate .safe
+        // 1. Apple post-GA Rapid Security Response suffixes "(a)" / "(b)" on iOS 27.3.1 must not misparse as alpha/beta (exposing only unpatched 0day:hotd0g), and on 27.4 / 28.0 evaluate .safe
         for rsr in ["iOS 27.3.1 (a)", "27.3.1 (b)", "iPadOS 27.3.1 (a)"] {
             let ver = try XCTUnwrap(SystemOSVersion(string: rsr))
             XCTAssertNil(ver.prerelease, "RSR suffix '\(rsr)' must not be misparsed as an alpha/beta build")
             let report = FirmwarePostureEngine.shared.evaluate(osVersion: ver)
-            XCTAssertEqual(report.exposedCount, 0, "Patched RSR '\(rsr)' must report 0 exposed CVEs")
+            XCTAssertEqual(report.exposedVulnerabilities.map(\.cveId), [.hotd0gSandboxEscape], "RSR '\(rsr)' must patch Dec 21 CVEs and leave only unpatched 0day:hotd0g")
+        }
+        for fullPatchedRSR in ["iOS 27.4 (a)", "28.0 (a)"] {
+            let ver = try XCTUnwrap(SystemOSVersion(string: fullPatchedRSR))
+            XCTAssertNil(ver.prerelease)
+            let report = FirmwarePostureEngine.shared.evaluate(osVersion: ver)
+            XCTAssertEqual(report.exposedCount, 0)
             XCTAssertEqual(report.overallRiskTier, .safe)
         }
         // Genuine compact alpha/beta strings ("27.3a", "27.3.1a") must still be flagged as pre-release

@@ -461,7 +461,11 @@ extension AdversarialV130Round5EvasionTests {
         "com.apple.backupd",
         "com.apple.mobilebackupd",
         "com.apple.tccd",
-        "com.apple.tccd.system"
+        "com.apple.tccd.system",
+        "com.apple.siri.VoiceShortcuts.xpc",
+        "com.apple.siriactionsd",
+        "com.apple.mobileslideshow.PhotosFileProvider",
+        "com.apple.FileProvider.LocalStorage"
     ]
 
     private static func decodeAllTokens() -> [String] {
@@ -478,7 +482,11 @@ extension AdversarialV130Round5EvasionTests {
             IOCTokenArmor.tBackupDaemon,
             IOCTokenArmor.tMobileBackupDaemon,
             IOCTokenArmor.tTCCDaemon,
-            IOCTokenArmor.tTCCDaemonSys
+            IOCTokenArmor.tTCCDaemonSys,
+            IOCTokenArmor.tVoiceShortcutsXPC,
+            IOCTokenArmor.tSiriActionsd,
+            IOCTokenArmor.tPhotosFileProviderId,
+            IOCTokenArmor.tLocalStorageProviderId
         ]
     }
 

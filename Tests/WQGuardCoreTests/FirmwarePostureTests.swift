@@ -185,28 +185,35 @@ final class FirmwarePostureTests: XCTestCase {
 
     func testReportOverallRiskTierDerivation() {
         let engine = FirmwarePostureEngine.shared
-        XCTAssertEqual(FirmwareCVEID.allCases.count, 19)
-        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 19)
+        XCTAssertEqual(FirmwareCVEID.allCases.count, 20)
+        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 20)
 
-        // Fully evaluated count should match allVulnerabilities count (19)
+        // Fully evaluated count should match allVulnerabilities count (20)
         let report = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 2, patch: 1))
-        XCTAssertEqual(report.totalEvaluated, 19)
-        // worse_query 0day + 6 Dec 2026 CVEs remain exposed on 27.2.1 (7 total)
-        XCTAssertEqual(report.exposedCount, 7)
+        XCTAssertEqual(report.totalEvaluated, 20)
+        // worse_query 0day + 6 Dec 2026 CVEs + 0day:hotd0g remain exposed on 27.2.1 (8 total)
+        XCTAssertEqual(report.exposedCount, 8)
         XCTAssertEqual(report.exposedVulnerabilities.first?.cveId, .worseQuery0day)
         XCTAssertEqual(report.overallRiskTier, .highRisk)
 
-        // On iOS 27.3.0, Dec 14 CVEs + worse_query are patched, leaving 3 Dec 21 CVEs exposed
+        // On iOS 27.3.0, Dec 14 CVEs + worse_query are patched, leaving 3 Dec 21 CVEs + 0day:hotd0g exposed (4 total)
         let report27_3_0 = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 3, patch: 0))
-        XCTAssertEqual(report27_3_0.totalEvaluated, 19)
-        XCTAssertEqual(report27_3_0.exposedCount, 3)
+        XCTAssertEqual(report27_3_0.totalEvaluated, 20)
+        XCTAssertEqual(report27_3_0.exposedCount, 4)
         XCTAssertEqual(report27_3_0.overallRiskTier, .highRisk)
 
-        // On iOS 27.3.1+, all 19 cataloged CVEs are patched -> .safe
+        // On iOS 27.3.1, Dec 21 CVEs are patched, leaving ONLY unpatched 0day:hotd0g exposed (1 total)
         let report27_3_1 = engine.evaluate(osVersion: SystemOSVersion(major: 27, minor: 3, patch: 1))
-        XCTAssertEqual(report27_3_1.totalEvaluated, 19)
-        XCTAssertEqual(report27_3_1.exposedCount, 0)
-        XCTAssertEqual(report27_3_1.overallRiskTier, .safe)
+        XCTAssertEqual(report27_3_1.totalEvaluated, 20)
+        XCTAssertEqual(report27_3_1.exposedCount, 1)
+        XCTAssertEqual(report27_3_1.exposedVulnerabilities.map(\.cveId), [.hotd0gSandboxEscape])
+        XCTAssertEqual(report27_3_1.overallRiskTier, .highRisk)
+
+        // On future patched ceiling (iOS 27.4.0+ / iOS 28.0.0), all 20 cataloged CVEs are patched -> .safe
+        let report28_0 = engine.evaluate(osVersion: SystemOSVersion(major: 28, minor: 0, patch: 0))
+        XCTAssertEqual(report28_0.totalEvaluated, 20)
+        XCTAssertEqual(report28_0.exposedCount, 0)
+        XCTAssertEqual(report28_0.overallRiskTier, .safe)
     }
 
     func testAll13CVEsBilingualZeroHanInEnglish() {
@@ -225,7 +232,7 @@ final class FirmwarePostureTests: XCTestCase {
 
         WQLocale.overrideLanguageCode = "en"
         let enCatalog = FirmwarePostureEngine.allVulnerabilities
-        XCTAssertEqual(enCatalog.count, 19)
+        XCTAssertEqual(enCatalog.count, 20)
         for v in enCatalog {
             XCTAssertFalse(hasHan(v.name), "English name contains Han: \(v.name)")
             XCTAssertFalse(hasHan(v.subsystem), "English subsystem contains Han: \(v.subsystem)")
@@ -241,7 +248,7 @@ final class FirmwarePostureTests: XCTestCase {
 
         WQLocale.overrideLanguageCode = "zh-Hans"
         let zhCatalog = FirmwarePostureEngine.allVulnerabilities
-        XCTAssertEqual(zhCatalog.count, 19)
+        XCTAssertEqual(zhCatalog.count, 20)
         for v in zhCatalog {
             XCTAssertTrue(hasHan(v.name), "Chinese name missing Han: \(v.name)")
             XCTAssertTrue(hasHan(v.details), "Chinese details missing Han: \(v.details)")

@@ -249,9 +249,12 @@ public enum CLIManual: Sendable {
                 Inspect AppGroup container directory using ContainerScanner.
 
           \(styler.cyan("-r, --firmware-radar [os_version]"))
-                Evaluate OS version against \(FirmwareCVEID.allCases.count) 2026 CVEs (e.g., MobileBackup SQLite 0day,
-                Brotli OOB RCE, TCC escape, worse_query 0day) using FirmwarePostureEngine.
+                Evaluate OS version against \(FirmwareCVEID.allCases.count) 2026 CVEs (e.g., hotd0g 0day, MobileBackup
+                SQLite 0day, BoringSSL/AirDrop bypass, Brotli OOB RCE, worse_query 0day).
                 If os_version is omitted, current device OS version is used.
+
+          \(styler.cyan("--os-version <version>"))
+                Explicit OS version override for --firmware-radar when combined with scan.
 
           \(styler.cyan("--export-surge <path>"))
                 Export WQGuard-Brotli-Shield.sgmodule with 16 negative exclusions

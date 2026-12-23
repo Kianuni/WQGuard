@@ -1370,8 +1370,9 @@ public final class ScanViewModel: ObservableObject {
             let guardedFindings = unified.findings.map(enforceProtectedGroupCustomRuleGuard(on:))
             let session = ScanSession(
                 findings: guardedFindings,
-                systemVersion: FirmwarePostureEngine.shared.evaluate().osVersion.displayString,
-                scanDuration: duration
+                systemVersion: self.firmwareReport.osVersion.displayString,
+                scanDuration: duration,
+                firmwarePosture: self.firmwareReport
             )
 
             self.currentSession = session
@@ -1472,8 +1473,9 @@ public final class ScanViewModel: ObservableObject {
                 let guardedFindings = merged.findings.map(enforceProtectedGroupCustomRuleGuard(on:))
                 let session = ScanSession(
                     findings: guardedFindings,
-                    systemVersion: FirmwarePostureEngine.shared.evaluate().osVersion.displayString,
-                    scanDuration: duration
+                    systemVersion: self.firmwareReport.osVersion.displayString,
+                    scanDuration: duration,
+                    firmwarePosture: self.firmwareReport
                 )
 
                 let summaryResult = SecurityPipeline.UnifiedInstalledScanResult(
@@ -1681,8 +1683,9 @@ public final class ScanViewModel: ObservableObject {
                 let guardedFindings = findings.map(enforceProtectedGroupCustomRuleGuard(on:))
                 let session = ScanSession(
                     findings: guardedFindings,
-                    systemVersion: FirmwarePostureEngine.shared.evaluate().osVersion.displayString,
-                    scanDuration: duration
+                    systemVersion: self.firmwareReport.osVersion.displayString,
+                    scanDuration: duration,
+                    firmwarePosture: self.firmwareReport
                 )
 
                 self.currentSession = session
@@ -2235,7 +2238,8 @@ public final class ScanViewModel: ObservableObject {
             findings: updatedFindings,
             systemVersion: session.systemVersion,
             scanDuration: session.scanDuration,
-            engineVersion: session.engineVersion
+            engineVersion: session.engineVersion,
+            firmwarePosture: session.firmwarePosture ?? self.firmwareReport
         )
         if let currentSelected = self.selectedFinding,
            let refreshedSelected = updatedFindings.first(where: { $0.id == currentSelected.id }) {

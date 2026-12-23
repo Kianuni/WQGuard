@@ -1507,7 +1507,12 @@ public struct MachOFile: Sendable {
             IOCTokenArmor.tASAccSess, IOCTokenArmor.tSysPhotoLib,
             IOCTokenArmor.tGenPasteboard, IOCTokenArmor.tUIPasteboard,
             IOCTokenArmor.tPLPhotoLib, IOCTokenArmor.tPhotoLibSvc,
-            IOCTokenArmor.tFsgetpath, IOCTokenArmor.tCqCreate
+            IOCTokenArmor.tFsgetpath, IOCTokenArmor.tCqCreate,
+            IOCTokenArmor.tXPCConnCls, IOCTokenArmor.tFPSbxWrapperCls,
+            IOCTokenArmor.tInitMachSvcOptsSel, IOCTokenArmor.tInitMachSvcSel,
+            IOCTokenArmor.tBmDataWithOptsSel, IOCTokenArmor.tBmDataContentsSel,
+            IOCTokenArmor.tURLResolveBmSel, IOCTokenArmor.tInitResolveBmSel,
+            IOCTokenArmor.tNSProtoFromStr, IOCTokenArmor.tObjcGetProto
         ]
         for s in SignatureCatalog.privateContainerSymbols.keys { rawSet.insert(s) }
         for s in SignatureCatalog.pathEnumerationSymbols.keys { rawSet.insert(s) }
@@ -1539,7 +1544,12 @@ public struct MachOFile: Sendable {
         "bundleWithPath:", "bundleWithURL:", "initWithPath:", "initWithURL:",
         "NSClassFromString", "NSSelectorFromString", "sel_registerName",
         IOCTokenArmor.tASAccSess, IOCTokenArmor.tSysPhotoLib,
-        IOCTokenArmor.tGenPasteboard, IOCTokenArmor.tUIPasteboard
+        IOCTokenArmor.tGenPasteboard, IOCTokenArmor.tUIPasteboard,
+        IOCTokenArmor.tResolveBookmarkSel, IOCTokenArmor.tInitMachSvcSel,
+        String(IOCTokenArmor.tBmDataWithOptsSel.prefix(24)),
+        String(IOCTokenArmor.tBmDataContentsSel.prefix(30)),
+        String(IOCTokenArmor.tURLResolveBmSel.prefix(25)),
+        String(IOCTokenArmor.tInitResolveBmSel.prefix(28))
     ].map { Array($0.utf8) }
 
     private static let minSubNeedleLen: Int = {
@@ -1574,7 +1584,10 @@ public struct MachOFile: Sendable {
             IOCTokenArmor.tGestaltPlist, IOCTokenArmor.tGestaltGroup,
             IOCTokenArmor.tMediaExpFw, IOCTokenArmor.tBookPrivFw,
             IOCTokenArmor.tPhotoLibFw, IOCTokenArmor.tAssetsLibFw,
-            IOCTokenArmor.tAccSetupFw
+            IOCTokenArmor.tAccSetupFw, IOCTokenArmor.tMobileBackupFw,
+            IOCTokenArmor.tTCCPrivFw, IOCTokenArmor.tVoiceShortcutsFw,
+            IOCTokenArmor.tXPCConnCls, IOCTokenArmor.tXpcCreateMachSvc,
+            IOCTokenArmor.tFPSbxWrapperCls
         ]
         for s in SignatureCatalog.directXPCRules.keys { rawSet.insert(s) }
         for s in SignatureCatalog.standaloneExploitStringRules.keys { rawSet.insert(s) }

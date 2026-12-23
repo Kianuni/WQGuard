@@ -1325,51 +1325,65 @@ public enum ExpandedThreatCatalog {
 
         let mbPrivPrefix = IOCTokenArmor.tMobileBackupPrivPrefix
         let bdPrivPrefix = IOCTokenArmor.tBackupdPrivPrefix
+        let vsPrivPrefix = IOCTokenArmor.tVoiceShortcutsPrivPrefix
+        let siriVSPrefix = IOCTokenArmor.tSiriVoiceShortcutsPrefix
         for key in entitlements.keys.sorted() {
-            guard key.hasPrefix(mbPrivPrefix) || key.hasPrefix(bdPrivPrefix) else { continue }
-            if isInactiveEntitlementValue(entitlements[key]) {
-                continue
+            if key.hasPrefix(mbPrivPrefix) || key.hasPrefix(bdPrivPrefix) {
+                if isInactiveEntitlementValue(entitlements[key]) {
+                    continue
+                }
+                appendOnce(ThreatIndicator(
+                    signature: "CVE-2026-145459:\(key)",
+                    description: WQLocale.pick(
+                        en: "Declares restricted Apple private MobileBackup entitlement (\(key)), enabling privileged backupd restore or SQLite payload staging (CVE-2026-145459).",
+                        zh: "声明了 Apple 私有 MobileBackup 备份恢复特权 (\(key))，可用于驱动 backupd 执行越权恢复或投递 CVE-2026-145459 SQLite 载荷。"
+                    ),
+                    category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
+                    location: "CSBlob Entitlements",
+                    severity: .highRisk
+                ))
+            } else if key.hasPrefix(vsPrivPrefix) || key.hasPrefix(siriVSPrefix) {
+                if isInactiveEntitlementValue(entitlements[key]) {
+                    continue
+                }
+                appendOnce(ThreatIndicator(
+                    signature: "0day:hotd0g:\(key)",
+                    description: WQLocale.pick(
+                        en: "Declares restricted Apple private VoiceShortcuts / siriactionsd entitlement (\(key)), associated with the hotd0g bookmark-resolution sandbox escape.",
+                        zh: "声明了 Apple 私有 VoiceShortcuts / siriactionsd 书签解析特权 (\(key))，与 hotd0g 跨沙盒逃逸利用特征关联。"
+                    ),
+                    category: "Hotd0g Sandbox Escape (0day:hotd0g)",
+                    location: "CSBlob Entitlements",
+                    severity: .highRisk
+                ))
             }
-            appendOnce(ThreatIndicator(
-                signature: "CVE-2026-145459:\(key)",
-                description: WQLocale.pick(
-                    en: "Declares restricted Apple private MobileBackup entitlement (\(key)), enabling privileged backupd restore or SQLite payload staging (CVE-2026-145459).",
-                    zh: "声明了 Apple 私有 MobileBackup 备份恢复特权 (\(key))，可用于驱动 backupd 执行越权恢复或投递 CVE-2026-145459 SQLite 载荷。"
-                ),
-                category: "MobileBackup SQLite Exploit (CVE-2026-145459)",
-                location: "CSBlob Entitlements",
-                severity: .highRisk
-            ))
         }
 
         guard cryptid == 0 else {
             return indicators
         }
 
+        let privFwPfx = String(IOCTokenArmor.tTCCPrivFw.prefix(18))
+        let mbFullPat = "\(privFwPfx)\(IOCTokenArmor.tMobileBackupFw)"
+        let vsFullPat = "\(privFwPfx)\(IOCTokenArmor.tVoiceShortcutsFw)"
         for dylib in linkedDylibs {
-            if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: IOCTokenArmor.tMobileBackupFw),
-               let rule = SignatureCatalog.standaloneExploitDylibRules[IOCTokenArmor.tMobileBackupFw] {
+            if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: mbFullPat),
+               let rule = SignatureCatalog.standaloneExploitDylibRules[mbFullPat] {
                 appendOnce(rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib))"))
             }
             if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: IOCTokenArmor.tTCCPrivFw),
                let rule = SignatureCatalog.standaloneExploitDylibRules[IOCTokenArmor.tTCCPrivFw] {
                 appendOnce(rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib))"))
             }
+            if MachOScanner.matchesStandaloneFrameworkPath(dylib, frameworkPattern: vsFullPat),
+               let rule = SignatureCatalog.standaloneExploitDylibRules[vsFullPat] {
+                appendOnce(rule.toIndicator(at: "LC_LOAD_DYLIB (\(dylib))"))
+            }
         }
 
-        let targetSymbols = [
-            IOCTokenArmor.tMBManager,
-            IOCTokenArmor.tTCCAccessSetForBundle,
-            IOCTokenArmor.tTCCAccessSetForPath,
-            IOCTokenArmor.tTCCAccessOverride,
-            IOCTokenArmor.tTCCAccessReset
-        ]
         for sym in symbols {
-            let clean = MachOScanner.stripSymbolAndObjCClassPrefix(sym)
-            for targetSym in targetSymbols where clean == targetSym || sym == targetSym {
-                if let rule = SignatureCatalog.standaloneExploitSymbolRules[targetSym] {
-                    appendOnce(rule.toIndicator(at: "LC_SYMTAB (\(sym))"))
-                }
+            if let rule = MachOScanner.matchesStandaloneExploitSymbol(sym) {
+                appendOnce(rule.toIndicator(at: "LC_SYMTAB (\(sym))"))
             }
         }
 
@@ -1377,7 +1391,11 @@ public enum ExpandedThreatCatalog {
             IOCTokenArmor.tBackupDaemon,
             IOCTokenArmor.tMobileBackupDaemon,
             IOCTokenArmor.tTCCDaemonSys,
-            IOCTokenArmor.tTCCDaemon
+            IOCTokenArmor.tTCCDaemon,
+            IOCTokenArmor.tVoiceShortcutsXPC,
+            IOCTokenArmor.tSiriActionsd,
+            IOCTokenArmor.tPhotosFileProviderId,
+            IOCTokenArmor.tLocalStorageProviderId
         ]
         for str in textStrings {
             for target in daemonTargets {
@@ -1388,6 +1406,40 @@ public enum ExpandedThreatCatalog {
                    let rule = SignatureCatalog.standaloneExploitStringRules[target] {
                     appendOnce(rule.toIndicator(at: "__TEXT,__cstring"))
                 }
+            }
+        }
+
+        // Cross-binary / split-component dynamic resolution across the bundle (`dlopen` in Binary A + C-string path in Binary B,
+        // or `dlsym`/`NSProtocolFromString`/`NSClassFromString`/`NSSelectorFromString` in Binary A + symbol/tuple C-strings in Binary B)
+        let augmentedBundleSymbols = MachOScanner.augmentSymbolsWithDynamicTextStrings(symbols: symbols, textStrings: textStrings)
+        for augSym in augmentedBundleSymbols {
+            if let rule = MachOScanner.matchesStandaloneExploitSymbol(augSym) {
+                appendOnce(rule.toIndicator(at: "LC_SYMTAB / Dynamic Runtime (\(augSym))"))
+            }
+        }
+        if MachOScanner.hasDynamicLibraryLoaderInSymbols(augmentedBundleSymbols) {
+            for str in textStrings {
+                for pat in [mbFullPat, IOCTokenArmor.tTCCPrivFw, vsFullPat] {
+                    if (str.caseInsensitiveCompare(pat) == .orderedSame || MachOScanner.matchesStandaloneFrameworkPath(str, frameworkPattern: pat)),
+                       let rule = SignatureCatalog.standaloneExploitDylibRules[pat] {
+                        appendOnce(rule.toIndicator(at: "__TEXT,__cstring (\(str))"))
+                    }
+                }
+            }
+        }
+        if MachOScanner.hasDynamicSymbolOrRuntimeResolverInSymbols(augmentedBundleSymbols) {
+            for str in textStrings {
+                if let rule = MachOScanner.matchesStandaloneExploitSymbol(str) {
+                    appendOnce(rule.toIndicator(at: "__TEXT,__cstring (\(str))"))
+                }
+            }
+        }
+
+        // Cross-binary / split-component `0day:hotd0g` obfuscated behavioral tuple across aggregated + dynamically-promoted bundle symbols
+        if MachOScanner.matchesHotd0gObfuscatedSymbolTuple(augmentedBundleSymbols) {
+            let alreadyHasExplicitHotd0g = indicators.contains { $0.signature.hasPrefix("0day:hotd0g:") }
+            if !alreadyHasExplicitHotd0g {
+                appendOnce(SignatureCatalog.hotd0gObfuscatedTupleRule.toIndicator())
             }
         }
 

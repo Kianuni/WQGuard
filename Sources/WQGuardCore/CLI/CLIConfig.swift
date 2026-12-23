@@ -50,7 +50,7 @@ public enum CLIError: Error, LocalizedError, Equatable, Sendable {
         case .fileNotFound(let path):
             return "wqguard-cli error: target file or directory not found: \(path)"
         case .missingAction:
-            return "wqguard-cli error: no action specified. Use --scan-system, --ipa, --container, --firmware-radar, --export-surge, --version, or --help."
+            return "wqguard-cli error: no action specified. Use --scan-system, --ipa, --container, --firmware-radar, --export-surge, --export-shield, --version, or --help."
         case .writeFailed(let path, let reason):
             return "wqguard-cli error: failed to write output to '\(path)': \(reason)"
         case .generic(let msg):

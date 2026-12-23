@@ -342,6 +342,7 @@ public enum FirmwareCVEID: String, Codable, Sendable, CaseIterable {
     case tccRaceSandboxEscape = "CVE-2026-132413"
     case sandboxFaceTimeEscape = "CVE-2026-132466"
     case apfsKernelOOB = "CVE-2026-113928"
+    case hotd0gSandboxEscape = "0day:hotd0g"
 }
 
 public struct FirmwareVulnerability: Codable, Sendable, Identifiable, Equatable {
@@ -576,6 +577,17 @@ public final class FirmwarePostureEngine: Sendable {
                 ios27Patch: SystemOSVersion(major: 27, minor: 3, patch: 0),
                 failSafeOnTargetBeta: true
             )
+
+        case .hotd0gSandboxEscape:
+            // 0day:hotd0g (siriactionsd VoiceShortcuts + PhotosFileProvider / LocalStorage):
+            // Affects iOS 15.0 through iOS 27.3.1 (still unpatched in iOS 27.3.1 and all iOS 26.x / 18.x releases)
+            return isExposedBranchMatrix(
+                version: version,
+                minMajor: 15,
+                ios26Patch: nil,
+                ios27Patch: SystemOSVersion(major: 27, minor: 4, patch: 0),
+                failSafeOnTargetBeta: true
+            )
         }
     }
 
@@ -775,7 +787,7 @@ public final class FirmwarePostureEngine: Sendable {
                             zh: "在 Surge、Shadowrocket、Quantumult X、Loon 或 Stash 中导入 WQGuard · 防 Brotli 溢出降级护盾规则，强制将 HTTP 请求头 Accept-Encoding 降级为 'gzip, deflate'，阻断网络传输层下发的恶意 Brotli 数据流。"
                         ),
                         category: .networkProxy,
-                        actionUrl: "surge:///install-module",
+                        actionUrl: ProxyShieldPlatform.surge.oneTapInstallURL?.absoluteString ?? "surge:///install-module",
                         relatedCVEs: ["CVE-2026-111497"]
                     ),
                     ActionableMitigation(
@@ -1252,10 +1264,10 @@ public final class FirmwarePostureEngine: Sendable {
             FirmwareVulnerability(
                 cveId: .boringSSLCertBypass,
                 name: WQLocale.pick(
-                    en: "BoringSSL TLS Certificate Validation Network Interception (CVE-2026-114015)",
-                    zh: "BoringSSL TLS 证书校验绕过与中间人流量劫持 (CVE-2026-114015)"
+                    en: "BoringSSL TLS & AirDrop Self-Sender Certificate Validation Bypass (CVE-2026-114015)",
+                    zh: "BoringSSL TLS 中间人劫持与隔空投送 AirDrop 自投送证书绕过 (CVE-2026-114015)"
                 ),
-                subsystem: "BoringSSL / Network TLS",
+                subsystem: "BoringSSL / Security.framework / AirDrop (sharingd)",
                 cvssScore: 8.1,
                 severity: .highRisk,
                 affectedDescription: WQLocale.pick(
@@ -1264,10 +1276,23 @@ public final class FirmwarePostureEngine: Sendable {
                 ),
                 patchedVersionDescription: "iOS 27.3.1 / iOS 26.7.5 / iOS 18.7.13",
                 details: WQLocale.pick(
-                    en: "Certificate chain validation flaw in BoringSSL enabling an attacker in a privileged network position to spoof TLS endpoints and intercept encrypted application traffic without triggering certificate warnings. Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13.",
-                    zh: "BoringSSL 证书链验证逻辑存在绕过缺陷，处于特权网络位置的攻击者可伪造 TLS 证书并实施中间人加密流量劫持而不触发证书告警。Apple 已于 iOS 27.3.1、iOS 26.7.5 及 iOS 18.7.13 修复。"
+                    en: "Parser mismatch between BoringSSL and Security.framework where prepending a signature-stripped malformed leaf certificate at index 0 ahead of a legitimate chain causes BoringSSL to authenticate with the attacker's key while Security skips index 0 and trusts index 1. Enables full TLS MITM and AirDrop sender-identity forgery so nearby attackers appear as your own Apple Account, bypassing 'Contacts Only' to auto-accept and auto-open files (e.g. PDFs). Patched in iOS 27.3.1, iOS 26.7.5, and iOS 18.7.13.",
+                    zh: "BoringSSL 与 Security.framework 存在证书链解析不一致缺陷：在真实证书链首位（index 0）拼接剥离签名的畸形叶子证书时，BoringSSL 采用攻击者公钥完成握手，而 Security 静默跳过 index 0 并信任 index 1。除可实施全量 TLS 中间人劫持外，同样影响 AirDrop 隔空投送：近场攻击者可伪造为你本人的 Apple ID 发起自投送，绕过「仅限联系人」免弹窗自动接收并自动打开 PDF 等文件。已于 iOS 27.3.1、iOS 26.7.5 及 iOS 18.7.13 修复。"
                 ),
                 mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Set AirDrop to 'Receiving Off' ('Contacts Only' Remains Vulnerable)",
+                            zh: "立即将隔空投送设为「接收关闭」（仅限联系人仍受影响）"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Until updating to iOS 27.3.1 / 26.7.5 / 18.7.13, go to Settings -> General -> AirDrop and select 'Receiving Off' to block zero-click spoofed self-AirDrop auto-accept and PDF auto-open chains.",
+                            zh: "升级至 iOS 27.3.1 / 26.7.5 / 18.7.13 前，请立即前往「设置 -> 通用 -> 隔空投送」勾选「接收关闭」，物理阻断近场伪造自投送免弹窗接收与自动打开 PDF 攻击链。"
+                        ),
+                        category: .systemSettings,
+                        actionUrl: "App-Prefs:root=General&path=AIRDROP_LINK",
+                        relatedCVEs: ["CVE-2026-114015"]
+                    ),
                     ActionableMitigation(
                         title: WQLocale.pick(
                             en: "Avoid Untrusted Wi-Fi & Enforce Encrypted Tunnel Transport",
@@ -1413,6 +1438,42 @@ public final class FirmwarePostureEngine: Sendable {
                         ),
                         category: .wqguardScan,
                         relatedCVEs: ["CVE-2026-113928"]
+                    )
+                ]
+            ),
+            FirmwareVulnerability(
+                cveId: .hotd0gSandboxEscape,
+                name: WQLocale.pick(
+                    en: "siriactionsd / VoiceShortcuts & PhotosFileProvider Cross-Sandbox Escape (0day:hotd0g)",
+                    zh: "siriactionsd / VoiceShortcuts 与 PhotosFileProvider 跨沙盒任意读写逃逸 (0day:hotd0g)"
+                ),
+                subsystem: "siriactionsd / VoiceShortcuts / PhotosFileProvider",
+                cvssScore: 8.6,
+                severity: .highRisk,
+                affectedDescription: WQLocale.pick(
+                    en: "iOS 15.0 – 27.3.x (unpatched through iOS 27.3.1+ and all iOS 26.x / 18.x releases)",
+                    zh: "iOS 15.0 – 27.3.x（截至 iOS 27.3.1+ 仍未修复，含 iOS 26.x / 18.x 全系）"
+                ),
+                patchedVersionDescription: WQLocale.pick(
+                    en: "Unpatched in iOS 27.3.1+ (0-day with public PoC)",
+                    zh: "截至 iOS 27.3.1+ 仍未修复（已公开在野 0day PoC）"
+                ),
+                details: WQLocale.pick(
+                    en: "Missing VCAccessSpecifier allowFileBookmarksAccess check on \(IOCTokenArmor.tResolveBookmarkSel) inside \(IOCTokenArmor.tVoiceShortcutsXPC) (siriactionsd), chained with path traversal in \(IOCTokenArmor.tPhotosFileProviderId) and fid=<inode> resolution in \(IOCTokenArmor.tLocalStorageProviderId). Allows any unentitled local app (even without App Groups) to mint read-write Seatbelt tokens for other apps' data containers, Media, and Library. Remains unpatched in iOS 27.3.1.",
+                    zh: "siriactionsd 导出的 \(IOCTokenArmor.tVoiceShortcutsXPC) 服务在处理 \(IOCTokenArmor.tResolveBookmarkSel) 时缺失 allowFileBookmarksAccess 调用方鉴权，串联 \(IOCTokenArmor.tPhotosFileProviderId) 相对路径穿越与 \(IOCTokenArmor.tLocalStorageProviderId) 的 fid=<inode> 节点解析，使无任何特权（甚至无需声明 App Group）的本地应用可直接获取读写其他 App 数据容器、相册 Media 与 Library 的内核沙盒令牌。截至 iOS 27.3.1 仍未获官方补丁修复。"
+                ),
+                mitigations: [
+                    ActionableMitigation(
+                        title: WQLocale.pick(
+                            en: "Mandatory Pre-Install IPA & Registry Scan for hotd0g Signatures",
+                            zh: "安装侧载包前强制执行 WQGuard hotd0g 静态特征与行为元组审计"
+                        ),
+                        instructions: WQLocale.pick(
+                            en: "Because hotd0g remains unpatched even on iOS 27.3.1 and requires zero App Groups, always scan third-party IPAs with WQGuard before installation to block \(IOCTokenArmor.tVoiceShortcutsFw), \(IOCTokenArmor.tVoiceShortcutsXPC), \(IOCTokenArmor.tResolveBookmarkSel), forged FileProvider bookmark targets, and XPC bookmark sandbox-token tuples.",
+                            zh: "由于 hotd0g 在最新 iOS 27.3.1 上依旧未修复且无需声明 App Group，安装任何第三方侧载 IPA 前务必先用 WQGuard 执行静态二进制扫描，精准拦截 \(IOCTokenArmor.tVoiceShortcutsFw)、\(IOCTokenArmor.tVoiceShortcutsXPC)、\(IOCTokenArmor.tResolveBookmarkSel)、伪造 FileProvider 书签标识及抗混淆 XPC 令牌消费元组。"
+                        ),
+                        category: .wqguardScan,
+                        relatedCVEs: ["0day:hotd0g"]
                     )
                 ]
             )

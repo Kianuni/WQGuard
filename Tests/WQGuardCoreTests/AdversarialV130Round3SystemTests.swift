@@ -224,8 +224,8 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
     // MARK: - 1. Exhaustive 13-CVE Multi-Branch Boundary Matrix (iOS 17.7 - 28.0)
 
     func test_round3_firmwarePosture_exhaustive13CVEMultiBranchBoundaryMatrix() {
-        XCTAssertEqual(FirmwareCVEID.allCases.count, 19)
-        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 19)
+        XCTAssertEqual(FirmwareCVEID.allCases.count, 20)
+        XCTAssertEqual(FirmwarePostureEngine.allVulnerabilities.count, 20)
         XCTAssertEqual(
             Set(FirmwarePostureEngine.allVulnerabilities.map(\.cveId)),
             Set(FirmwareCVEID.allCases)
@@ -249,12 +249,14 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             .webkitPrivateRelayLeak,
             .tccRaceSandboxEscape,
             .sandboxFaceTimeEscape,
-            .apfsKernelOOB
+            .apfsKernelOOB,
+            .hotd0gSandboxEscape
         ]
         let dec21Three: Set<FirmwareCVEID> = [
             .mobileBackupSQLite0day,
             .boringSSLCertBypass,
-            .webkitPrivateRelayLeak
+            .webkitPrivateRelayLeak,
+            .hotd0gSandboxEscape
         ]
         let elevenRemainingThrough27_2_0: Set<FirmwareCVEID> = Set([
             FirmwareCVEID.worseQuery0day,
@@ -358,7 +360,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             ),
             .init(
                 major: 26, minor: 7, patch: 5,
-                expectedExposed: [.worseQuery0day, .mobileBackupSQLite0day, .webkitPrivateRelayLeak],
+                expectedExposed: [.worseQuery0day, .mobileBackupSQLite0day, .webkitPrivateRelayLeak, .hotd0gSandboxEscape],
                 expectedTier: .highRisk
             ),
             // iOS 27 & 28 branch transitions
@@ -375,7 +377,8 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             .init(major: 27, minor: 2, patch: 1, expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec2026Six), expectedTier: .highRisk),
             .init(major: 27, minor: 2, patch: 9, expectedExposed: Set([FirmwareCVEID.worseQuery0day]).union(dec2026Six), expectedTier: .highRisk),
             .init(major: 27, minor: 3, patch: 0, expectedExposed: dec21Three, expectedTier: .highRisk),
-            .init(major: 27, minor: 3, patch: 1, expectedExposed: [], expectedTier: .safe),
+            .init(major: 27, minor: 3, patch: 1, expectedExposed: [.hotd0gSandboxEscape], expectedTier: .highRisk),
+            .init(major: 27, minor: 4, patch: 0, expectedExposed: [], expectedTier: .safe),
             .init(major: 28, minor: 0, patch: 0, expectedExposed: [], expectedTier: .safe)
         ]
 
@@ -393,10 +396,10 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             let report = engine.evaluate(osVersion: ver)
-            XCTAssertEqual(report.totalEvaluated, 19, "iOS \(label): totalEvaluated must be 19")
+            XCTAssertEqual(report.totalEvaluated, 20, "iOS \(label): totalEvaluated must be 20")
             XCTAssertEqual(report.exposedCount, entry.expectedExposed.count, "iOS \(label): exposedCount mismatch")
             XCTAssertEqual(report.exposedVulnerabilities.count, entry.expectedExposed.count, "iOS \(label)")
-            XCTAssertEqual(report.patchedVulnerabilities.count, 19 - entry.expectedExposed.count, "iOS \(label)")
+            XCTAssertEqual(report.patchedVulnerabilities.count, 20 - entry.expectedExposed.count, "iOS \(label)")
             XCTAssertEqual(Set(report.exposedVulnerabilities.map(\.cveId)), entry.expectedExposed, "iOS \(label)")
             XCTAssertEqual(Set(report.patchedVulnerabilities.map(\.cveId)), all19.subtracting(entry.expectedExposed), "iOS \(label)")
             XCTAssertEqual(report.overallRiskTier, entry.expectedTier, "iOS \(label)")
@@ -418,16 +421,17 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         // Verify string parsing across major transitions
         let parsedPairs: [(String, Int)] = [
-            ("17.7", 16),
-            ("iOS 18.7.11 (22H217)", 15),
-            ("iOS 18.7.13", 14),
-            ("26.7.2", 11),
-            ("26.7.3", 7),
-            ("26.7.4", 4),
-            ("26.7.5", 3),
-            ("27.2.1-beta1", 11),
-            ("iOS 27.3", 3),
-            ("iOS 27.3.1", 0),
+            ("17.7", 17),
+            ("iOS 18.7.11 (22H217)", 16),
+            ("iOS 18.7.13", 15),
+            ("26.7.2", 12),
+            ("26.7.3", 8),
+            ("26.7.4", 5),
+            ("26.7.5", 4),
+            ("27.2.1-beta1", 12),
+            ("iOS 27.3", 4),
+            ("iOS 27.3.1", 1),
+            ("27.4", 0),
             ("28.0", 0)
         ]
         for (raw, expectedExposed) in parsedPairs {
@@ -455,7 +459,11 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "com.apple.backupd": "CVE-2026-145459:com.apple.backupd",
             "com.apple.mobilebackupd": "CVE-2026-145459:com.apple.mobilebackupd",
             "com.apple.tccd": "CVE-2026-132413:com.apple.tccd",
-            "com.apple.tccd.system": "CVE-2026-132413:com.apple.tccd.system"
+            "com.apple.tccd.system": "CVE-2026-132413:com.apple.tccd.system",
+            "com.apple.siri.VoiceShortcuts.xpc": "0day:hotd0g:com.apple.siri.VoiceShortcuts.xpc",
+            "com.apple.siriactionsd": "0day:hotd0g:com.apple.siriactionsd",
+            "com.apple.mobileslideshow.PhotosFileProvider": "0day:hotd0g:com.apple.mobileslideshow.PhotosFileProvider",
+            "com.apple.FileProvider.LocalStorage": "0day:hotd0g:com.apple.FileProvider.LocalStorage"
         ]
 
         let rules = SignatureCatalog.standaloneExploitStringRules
@@ -618,10 +626,10 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         // --- Pass 1: English ("en") -> ZERO Han / CJK scalars anywhere ---
         try withLanguage("en") {
-            // 1. FirmwarePostureEngine (all 19 CVEs + mitigations + report)
+            // 1. FirmwarePostureEngine (all 20 CVEs + mitigations + report)
             let fwReport = FirmwarePostureEngine.shared.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0))
             let allVulns = fwReport.exposedVulnerabilities + fwReport.patchedVulnerabilities
-            XCTAssertEqual(allVulns.count, 19)
+            XCTAssertEqual(allVulns.count, 20)
             for vuln in allVulns {
                 XCTAssertFalse(containsAnyCJKOrHanScalars(vuln.name), "EN CVE name has CJK: \(vuln.name)")
                 XCTAssertFalse(containsAnyCJKOrHanScalars(vuln.subsystem), "EN subsystem has CJK: \(vuln.subsystem)")
@@ -640,11 +648,11 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             // 2. SignatureCatalog new rules
-            let newRules = [SignatureCatalog.directSyscallRule]
+            let newRules = [SignatureCatalog.directSyscallRule, SignatureCatalog.hotd0gObfuscatedTupleRule]
                 + Array(SignatureCatalog.standaloneExploitDylibRules.values)
                 + Array(SignatureCatalog.standaloneExploitSymbolRules.values)
                 + Array(SignatureCatalog.standaloneExploitStringRules.values)
-            XCTAssertEqual(newRules.count, 24)
+            XCTAssertEqual(newRules.count, 33)
             for rule in newRules {
                 let ind = rule.toIndicator()
                 XCTAssertFalse(containsAnyCJKOrHanScalars(ind.description), "EN rule description has CJK (\(rule.id)): \(ind.description)")
@@ -778,7 +786,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             // 1. FirmwarePostureEngine
             let fwReport = FirmwarePostureEngine.shared.evaluate(osVersion: SystemOSVersion(major: 26, minor: 0))
             let allVulns = fwReport.exposedVulnerabilities + fwReport.patchedVulnerabilities
-            XCTAssertEqual(allVulns.count, 19)
+            XCTAssertEqual(allVulns.count, 20)
             for vuln in allVulns {
                 XCTAssertTrue(containsHanScalars(vuln.name), "ZH CVE name missing Han: \(vuln.name)")
                 XCTAssertTrue(containsHanScalars(vuln.affectedDescription), "ZH affectedDescription missing Han: \(vuln.affectedDescription)")
@@ -790,7 +798,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             }
 
             // 2. SignatureCatalog new rules
-            let newRules = [SignatureCatalog.directSyscallRule]
+            let newRules = [SignatureCatalog.directSyscallRule, SignatureCatalog.hotd0gObfuscatedTupleRule]
                 + Array(SignatureCatalog.standaloneExploitDylibRules.values)
                 + Array(SignatureCatalog.standaloneExploitSymbolRules.values)
                 + Array(SignatureCatalog.standaloneExploitStringRules.values)
@@ -1062,16 +1070,16 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.4.0.ipa)
+    // MARK: - 4. Empirical Real-IPA Self-Armor & Self-Audit (build/WQGuard_v1.4.1.ipa)
 
     func test_round3_empiricalRealIPA_selfArmorZeroLeaksAndKnownToolSelfAudit() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.4.0.ipa")
+        let ipaURL = repoRoot.appendingPathComponent("build/WQGuard_v1.4.1.ipa")
         guard FileManager.default.fileExists(atPath: ipaURL.path) else {
-            throw XCTSkip("build/WQGuard_v1.4.0.ipa not present at \(ipaURL.path)")
+            throw XCTSkip("build/WQGuard_v1.4.1.ipa not present at \(ipaURL.path)")
         }
 
         // 1. Direct inspection of Payload/WQGuard.app/WQGuard via NativeZIPArchiveReader + MachOParser
@@ -1081,7 +1089,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
 
         let execEntry = try XCTUnwrap(
             entries.first { $0.path == "Payload/WQGuard.app/WQGuard" },
-            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.4.0.ipa"
+            "Payload/WQGuard.app/WQGuard entry missing from build/WQGuard_v1.4.1.ipa"
         )
         let execData = try zipReader.extract(entry: execEntry)
         XCTAssertGreaterThan(execData.count, 0)
@@ -1102,7 +1110,14 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "com.apple.tccd",
             "TCCAccessSetForBundleId",
             "fts3_tokenizer",
-            "SystemPreferencesDomain"
+            "SystemPreferencesDomain",
+            "VoiceShortcuts.framework",
+            "com.apple.siri.VoiceShortcuts.xpc",
+            "com.apple.siriactionsd",
+            "VCVoiceShortcutManagerXPCInterface",
+            "resolveBookmarkData:completion:",
+            "com.apple.mobileslideshow.PhotosFileProvider",
+            "com.apple.FileProvider.LocalStorage"
         ]
         for needle in all8ArmoredNeedles {
             XCTAssertNil(
@@ -1152,7 +1167,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
         )
 
         XCTAssertEqual(finding.bundleId, "com.wqguard.app")
-        XCTAssertEqual(finding.version, "1.4.0")
+        XCTAssertEqual(finding.version, "1.4.1")
         XCTAssertEqual(finding.riskTier, .knownTool)
         XCTAssertTrue(finding.isWhitelisted)
         XCTAssertEqual(finding.whitelistedToolName, "WQGuard")
@@ -1164,13 +1179,14 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             "MobileGestaltTamper",
             "CVE-2026-84493",
             "CVE-2026-145459",
-            "CVE-2026-132413"
+            "CVE-2026-132413",
+            "0day:hotd0g"
         ]
         for indicator in finding.indicators {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     indicator.signature.hasPrefix(prefix),
-                    "Real WQGuard_v1.4.0.ipa self-triggered indicator \(indicator.signature)"
+                    "Real WQGuard_v1.4.1.ipa self-triggered indicator \(indicator.signature)"
                 )
             }
         }
@@ -1178,7 +1194,7 @@ final class AdversarialV130Round3SystemTests: XCTestCase {
             for prefix in forbiddenPrefixes {
                 XCTAssertFalse(
                     sym.hasPrefix(prefix),
-                    "Real WQGuard_v1.4.0.ipa matchedSymbols unexpectedly contains \(sym)"
+                    "Real WQGuard_v1.4.1.ipa matchedSymbols unexpectedly contains \(sym)"
                 )
             }
         }

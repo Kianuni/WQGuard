@@ -101,7 +101,11 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
 
         // 3. Security Posture Status Badge
         md += markdownPostureBadge(for: session.overallPosture)
-        md += "\n\n"
+        md += "\n"
+        if let fw = session.firmwarePosture, fw.exposedCount > 0, session.overallPosture != .highRisk {
+            md += "\n> ⚠️ **FIRMWARE CVE EXPOSURE ALERT / 固件漏洞暴露提示**: Target OS \(codeSpan(fw.osVersion.displayString)) is exposed to `\(fw.exposedCount)` / `\(fw.totalEvaluated)` cataloged firmware vulnerabilities (`\(fw.overallRiskTier.rawValue)`).\n"
+        }
+        md += "\n"
 
         // 4. Executive Summary Statistics Table
         md += "## 📊 Executive Summary / 审计统计概览\n\n"
@@ -130,7 +134,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
             md += "- **Target OS**: \(codeSpan(fw.osVersion.displayString))\n"
             md += "- **Firmware Posture**: `\(fw.overallRiskTier.rawValue)` (`\(fw.exposedCount)` / `\(fw.totalEvaluated)` exposed)\n\n"
             for vuln in fw.exposedVulnerabilities {
-                md += "- ⚠️ `\(vuln.cveId.rawValue)` — \(markdownInline(vuln.name)) (`\(vuln.severity.rawValue)`)\n"
+                md += "- ⚠️ `\(vuln.cveId.rawValue)` — \(markdownInline(vuln.name)) (`\(vuln.severity.rawValue)`, \(markdownInline(vuln.patchedVersionDescription)))\n"
             }
             if !fw.exposedVulnerabilities.isEmpty {
                 md += "\n"
@@ -210,6 +214,9 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
 
         // 2. Posture Banner
         text += "SECURITY POSTURE: \(plainTextPostureStatus(for: session.overallPosture))\n"
+        if let fw = session.firmwarePosture, fw.exposedCount > 0, session.overallPosture != .highRisk {
+            text += "FIRMWARE ALERT  : [!] \(fw.overallRiskTier.rawValue) (\(fw.exposedCount)/\(fw.totalEvaluated) firmware CVEs exposed on \(plain(fw.osVersion.displayString)))\n"
+        }
         text += "\(divider)\n"
 
         // 3. Summary Statistics
@@ -237,7 +244,7 @@ public final class ReportGenerator: ReportGeneratorProtocol, Sendable {
             text += "  * Target OS:       \(plain(fw.osVersion.displayString))\n"
             text += "  * Posture:         \(fw.overallRiskTier.rawValue) (\(fw.exposedCount)/\(fw.totalEvaluated) exposed)\n"
             for vuln in fw.exposedVulnerabilities {
-                text += "  * [EXPOSED] \(vuln.cveId.rawValue): \(plain(vuln.name))\n"
+                text += "  * [EXPOSED] \(vuln.cveId.rawValue): \(plain(vuln.name)) [\(plain(vuln.patchedVersionDescription))]\n"
             }
             text += "\(divider)\n\n"
         }
